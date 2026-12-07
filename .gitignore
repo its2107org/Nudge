@@ -6,3 +6,19 @@ buildlog/
 fastlane/app_record_exists.txt
 fastlane/report.xml
 vendor/
+
+# Never commit signing keys, passwords or built app files
+.env
+.env.*
+*.p8
+AuthKey_*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.key
+*.pem
+*.provisionprofile
+*.pkg
+*.xcarchive
+buildlog-mac/
+secrets/

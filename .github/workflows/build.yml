@@ -84,9 +84,10 @@ jobs:
         run: bundle exec fastlane testers || echo "::warning::Tester setup step failed"
 
       - name: Keep build log
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: build-log
           path: buildlog
           if-no-files-found: ignore
+          retention-days: 3
