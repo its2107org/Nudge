@@ -1,0 +1,39 @@
+name: Copy security alerts to a private place
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 10 * * *"
+  push:
+    branches: [main]
+    paths: [".github/workflows/security-alerts.yml", ".github/scripts/security_alerts.py"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-alerts
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read alerts (only counts are printed)
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: python3 .github/scripts/security_alerts.py
+      - name: Save to the private repo
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          git clone -q --depth 1 "https://x-access-token:${GH_PAT}@github.com/its2107org/shelf-feedback.git" private
+          mkdir -p private/security-alerts
+          cp out/latest.json private/security-alerts/latest.json
+          cd private
+          git config user.name "security-alerts"
+          git config user.email "security-alerts@users.noreply.github.com"
+          git add security-alerts/latest.json
+          git diff --cached --quiet && { echo "No change"; exit 0; }
+          git commit -q -m "Security alerts $(date -u +%F)"
+          git push -q origin HEAD
