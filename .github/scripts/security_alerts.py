@@ -11,16 +11,19 @@ def get(path):
     items, page = [], 1
     while True:
         sep = "&" if "?" in path else "?"
-        req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{path}{sep}per_page=100&page={page}",
+        # Dependabot alerts reject the "page" parameter (they use cursors), so only ask for page 1 there.
+        paging = f"per_page=100" if "dependabot" in path else f"per_page=100&page={page}"
+        req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{path}{sep}{paging}",
                                      headers={"Authorization": f"Bearer {TOKEN}", "Accept": "application/vnd.github+json",
                                               "X-GitHub-Api-Version": "2022-11-28"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 batch = json.load(r)
         except urllib.error.HTTPError as e:
-            return {"error": e.code}
+            # 404 on code scanning just means no scan has finished yet.
+            return {"error": e.code, "note": "no scan yet" if e.code == 404 else ""}
         items += batch
-        if len(batch) < 100:
+        if len(batch) < 100 or "dependabot" in path:
             return items
         page += 1
 
