@@ -167,6 +167,7 @@ final class ReminderStore: ObservableObject {
     }
 
     func startNewPen(_ id: UUID) {
+        reload()
         guard var reminder = reminder(id) else { return }
         reminder.dosesLeft = reminder.dosesPerPen
         upsert(reminder)

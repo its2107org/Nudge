@@ -42,8 +42,29 @@ enum AlertScheduler {
         UNUserNotificationCenter.current().setNotificationCategories([category])
     }
 
-    /// Rebuilds every alert from scratch so they always match the saved reminders.
+    private static var rebuilding: Task<Void, Never>?
+    private static var rebuildAgain = false
+
+    /// Rebuilds every alert from scratch so they always match the saved reminders. One rebuild at a time:
+    /// a call while one is running makes it run once more afterwards (two at once could leave double alarms).
     static func rescheduleAll() async {
+        if let running = rebuilding {
+            rebuildAgain = true
+            await running.value
+            return
+        }
+        let task = Task { @MainActor in
+            repeat {
+                rebuildAgain = false
+                await rebuild()
+            } while rebuildAgain
+            rebuilding = nil
+        }
+        rebuilding = task
+        await task.value
+    }
+
+    private static func rebuild() async {
         let store = ReminderStore.shared
         store.reload()
         let reminders = store.data.reminders
@@ -51,8 +72,9 @@ enum AlertScheduler {
         center.removeAllPendingNotificationRequests()
         await clearDeliveredBanners()
 
-        let active = reminders.filter { !$0.isPaused }
-        let perReminder = active.isEmpty ? 0 : max(4, maxPendingNotifications / active.count)
+        // iOS keeps at most 64 pending notifications. Share the budget by time: the soonest alerts across
+        // all reminders win, so one due in five minutes is never starved by one due next month.
+        let budget = notificationBudget(for: reminders.filter { !$0.isPaused })
 
         // Remove alarms that no longer belong to a reminder.
         let knownIDs = Set(reminders.flatMap(\.alarmIDs))
@@ -63,7 +85,7 @@ enum AlertScheduler {
         }
 
         for reminder in reminders {
-            await schedule(reminder, notificationCount: perReminder)
+            await schedule(reminder, notificationCount: budget[reminder.id] ?? 0)
         }
         try? await center.setBadgeCount(reminders.filter(\.isDue).count)
     }
@@ -86,6 +108,29 @@ enum AlertScheduler {
             return note.date < reminder.nextDue.addingTimeInterval(-60)
         }
         if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale.map(\.request.identifier)) }
+    }
+
+    /// How many back-up notifications each reminder gets, soonest first, within the overall limit.
+    static func notificationBudget(for reminders: [Reminder], now: Date = Date()) -> [UUID: Int] {
+        let alarms = AlarmManager.shared.authorizationState == .authorized
+        var lists: [UUID: [Date]] = [:]
+        for reminder in reminders {
+            let nag = TimeInterval(max(reminder.nagMinutes, 1) * 60)
+            let firstAlert = reminder.nextDue > now ? reminder.nextDue : now.addingTimeInterval(30)
+            let start = reminder.useAlarm && alarms ? firstAlert.addingTimeInterval(nag) : firstAlert
+            lists[reminder.id] = (0..<maxPendingNotifications).map { start.addingTimeInterval(nag * Double($0)) }
+        }
+        var budget: [UUID: Int] = [:]
+        // Every reminder first gets its own first alert (soonest reminders first), so none is ever left with none.
+        let firsts = lists.compactMap { id, dates in dates.first.map { (id, $0) } }.sorted { $0.1 < $1.1 }
+        for (id, _) in firsts.prefix(maxPendingNotifications) { budget[id] = 1 }
+        // The rest of the slots go to the soonest remaining alerts across all reminders.
+        let left = maxPendingNotifications - budget.count
+        if left > 0 {
+            let rest = lists.flatMap { id, dates in budget[id] == nil ? [] : dates.dropFirst().map { (id, $0) } }
+            for (id, _) in rest.sorted(by: { $0.1 < $1.1 }).prefix(left) { budget[id, default: 0] += 1 }
+        }
+        return budget
     }
 
     static func schedule(_ reminder: Reminder, notificationCount: Int) async {

@@ -14,6 +14,8 @@ struct EditReminderView: View {
     @State private var weekdayTime = Date()
     @State private var sitesText = ""
     @State private var confirmDelete = false
+    /// The reminder as it was when this screen opened, to tell what was edited here.
+    @State private var opened: Reminder?
 
     enum Kind: String, CaseIterable, Identifiable {
         case every = "Every few days"
@@ -128,6 +130,7 @@ struct EditReminderView: View {
     }
 
     private func load() {
+        if opened == nil { opened = reminder }
         sitesText = reminder.sites.joined(separator: "\n")
         switch reminder.schedule {
         case .every(let hours):
@@ -159,10 +162,31 @@ struct EditReminderView: View {
             let comps = Calendar.current.dateComponents([.hour, .minute], from: weekdayTime)
             let days = weekdays.isEmpty ? [2] : Array(weekdays).sorted()
             reminder.schedule = .weekdays(days: days, hour: comps.hour ?? 9, minute: comps.minute ?? 0)
-            // Work out the next matching day from now.
+        }
+        store.reload()
+        let saved = store.reminder(reminder.id)
+        if let saved {
+            // Not edited on this screen, and may have changed while it was open (a dose marked done).
+            reminder.lastSite = saved.lastSite
+            reminder.alarmIDs = saved.alarmIDs
+            if reminder.dosesLeft == opened?.dosesLeft { reminder.dosesLeft = saved.dosesLeft }
+            if reminder.dosesLeft > reminder.dosesPerPen { reminder.dosesLeft = reminder.dosesPerPen }
+        }
+        if case .weekdays = reminder.schedule, isNew || saved?.schedule != reminder.schedule {
+            // New or rescheduled: the next matching day from now, but never one already taken (a dose
+            // marked done early must not come back because the days changed).
+            let lastTaken = store.data.log.filter { $0.reminderID == reminder.id }.map(\.dueDate).max()
+            let from = max(Date(), lastTaken?.addingTimeInterval(1) ?? .distantPast)
             var probe = reminder
-            probe.nextDue = Date()
-            reminder.nextDue = probe.nextOccurrence(after: Date())
+            probe.nextDue = from
+            reminder.nextDue = probe.nextOccurrence(after: from)
+        } else if let saved, case .weekdays = reminder.schedule {
+            // Same days and time: keep when it's due (the date picker only applies to "every few days").
+            reminder.nextDue = saved.nextDue
+        } else if let saved, reminder.nextDue == opened?.nextDue {
+            // "Next one due" wasn't touched: keep when it's due (an overdue dose stays overdue, one done
+            // early stays done), even if it was marked done while this screen was open.
+            reminder.nextDue = saved.nextDue
         }
         store.upsert(reminder)
         Task { await AlertScheduler.rescheduleAll() }

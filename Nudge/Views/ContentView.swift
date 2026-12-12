@@ -18,6 +18,27 @@ struct RemindersView: View {
     @EnvironmentObject private var store: ReminderStore
     @State private var editing: Reminder?
     @State private var completing: Reminder?
+
+    /// Done on a card. The extra sheet only opens when there's something to ask (injection site, a late
+    /// "every few days" dose, or marking one done early); otherwise it's logged straight away.
+    /// After a quick Done the cards re-sort, so a second tap a moment later could land on a different
+    /// reminder. Taps on Done are ignored for a second after one.
+    @State private var lastQuickDone = Date.distantPast
+
+    private func done(_ reminder: Reminder) {
+        guard Date().timeIntervalSince(lastQuickDone) > 1 else { return }
+        let late = Int(Date().timeIntervalSince(reminder.nextDue) / 60) > 60   // same test as the sheet
+        let everyN: Bool = { if case .every = reminder.schedule { return true } else { return false } }()
+        if reminder.trackSites || (everyN && late) || !reminder.isDue {
+            completing = reminder
+        } else {
+            // Only if it's still the same due dose (a double tap, or done from a banner a moment ago).
+            guard store.markDoneIfDue(reminder.id, dueAt: reminder.nextDue) != nil else { return }
+            lastQuickDone = Date()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            Task { await AlertScheduler.rescheduleAll() }
+        }
+    }
     @State private var addingNew = false
 
     var body: some View {
@@ -35,7 +56,7 @@ struct RemindersView: View {
                         VStack(spacing: 16) {
                             ForEach(store.reminders) { reminder in
                                 ReminderCard(reminder: reminder,
-                                             onDone: { completing = reminder },
+                                             onDone: { done(reminder) },
                                              onEdit: { editing = reminder })
                             }
                         }
@@ -95,6 +116,7 @@ struct EmptyStateView: View {
 }
 
 struct ReminderCard: View {
+    @EnvironmentObject private var store: ReminderStore
     let reminder: Reminder
     var onDone: () -> Void
     var onEdit: () -> Void
@@ -143,6 +165,11 @@ struct ReminderCard: View {
                     .font(.subheadline)
                 if let warning = reminder.supplyWarning {
                     Text(warning).font(.subheadline.bold()).foregroundStyle(.orange)
+                }
+                if reminder.dosesLeft <= 0 {
+                    Button("Start a new pen") { store.startNewPen(reminder.id) }
+                        .font(.subheadline.bold())
+                        .buttonStyle(.bordered)
                 }
             }
 
