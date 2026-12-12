@@ -17,6 +17,7 @@ struct NudgeWidgetBundle: WidgetBundle {
 struct ReminderEntry: TimelineEntry {
     let date: Date
     let reminders: [Reminder]
+    var hasPausedReminders: Bool = false
 }
 
 struct ReminderProvider: TimelineProvider {
@@ -25,25 +26,32 @@ struct ReminderProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ReminderEntry) -> Void) {
-        let reminders = loadReminders()
-        completion(ReminderEntry(date: Date(), reminders: reminders.isEmpty ? [Reminder.injectionPreset()] : reminders))
+        let loaded = loadReminders()
+        if loaded.active.isEmpty && !loaded.hasPaused {
+            completion(ReminderEntry(date: Date(), reminders: [Reminder.injectionPreset()], hasPausedReminders: false))
+        } else {
+            completion(ReminderEntry(date: Date(), reminders: loaded.active, hasPausedReminders: loaded.hasPaused))
+        }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ReminderEntry>) -> Void) {
-        let reminders = loadReminders()
+        let loaded = loadReminders()
         let now = Date()
-        // A fresh entry at each upcoming due time, so the widget flips to "Due now" on time.
+        // A fresh entry at each upcoming due time, so the widget flips to "Due" on time.
         var dates = [now]
-        dates += reminders.map(\.nextDue).filter { $0 > now }.sorted().prefix(5)
-        let entries = dates.map { ReminderEntry(date: $0, reminders: reminders) }
+        dates += loaded.active.map(\.nextDue).filter { $0 > now }.sorted().prefix(5)
+        let entries = dates.map {
+            ReminderEntry(date: $0, reminders: loaded.active, hasPausedReminders: loaded.hasPaused)
+        }
         let refresh = now.addingTimeInterval(30 * 60)
         completion(Timeline(entries: entries, policy: .after(refresh)))
     }
 
-    private func loadReminders() -> [Reminder] {
-        SharedStorage.load().reminders
-            .filter { !$0.isPaused }
-            .sorted { $0.nextDue < $1.nextDue }
+    private func loadReminders() -> (active: [Reminder], hasPaused: Bool) {
+        let all = SharedStorage.load().reminders
+        let active = all.filter { !$0.isPaused }.sorted { $0.nextDue < $1.nextDue }
+        let hasPaused = all.contains(where: \.isPaused)
+        return (active, hasPaused)
     }
 }
 
@@ -70,7 +78,7 @@ struct ReminderWidgetView: View {
             switch family {
             case .accessoryInline:
                 if isDue(first) {
-                    Text("\(first.title) due now")
+                    Text("\(first.title) due · \(first.nextDue, style: .relative) ago")
                 } else {
                     Text("\(first.title) \(first.nextDue, style: .relative)")
                 }
@@ -115,10 +123,35 @@ struct ReminderWidgetView: View {
             default:
                 SmallReminderView(reminder: first, isDue: isDue(first))
             }
+        } else if entry.hasPausedReminders {
+            switch family {
+            case .accessoryInline:
+                Label("All reminders paused", systemImage: "pause.circle")
+            case .accessoryCircular:
+                ZStack {
+                    AccessoryWidgetBackground()
+                    Image(systemName: "pause.circle").font(.title3)
+                }
+            default:
+                VStack(spacing: 6) {
+                    Image(systemName: "pause.circle").font(.title2).foregroundStyle(.secondary)
+                    Text("All reminders paused").font(.caption).multilineTextAlignment(.center)
+                }
+            }
         } else {
-            VStack(spacing: 6) {
-                Image(systemName: "bell.badge").font(.title2)
-                Text("Open Nudge to add a reminder").font(.caption).multilineTextAlignment(.center)
+            switch family {
+            case .accessoryInline:
+                Label("No reminders yet", systemImage: "bell.badge")
+            case .accessoryCircular:
+                ZStack {
+                    AccessoryWidgetBackground()
+                    Image(systemName: "bell.badge").font(.title3)
+                }
+            default:
+                VStack(spacing: 6) {
+                    Image(systemName: "bell.badge").font(.title2)
+                    Text("No reminders yet").font(.caption).multilineTextAlignment(.center)
+                }
             }
         }
     }
@@ -143,7 +176,12 @@ struct SmallReminderView: View {
                 Text(reminder.title).font(.headline).lineLimit(1)
             }
             if isDue {
-                Text("Due now").font(.title3.bold()).foregroundStyle(.red)
+                Text("Due · \(reminder.nextDue, style: .relative) ago")
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                    .monospacedDigit()
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
                 Button(intent: MarkDoneIntent(reminderID: reminder.id.uuidString)) {
                     Label("Done", systemImage: "checkmark")
@@ -180,9 +218,16 @@ struct ReminderRow: View {
                 .background(isDue ? Color.red : Color.orange, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 0) {
                 Text(reminder.title).font(.subheadline.bold()).lineLimit(1)
-                Text(isDue ? "Due now" : reminder.nextDue.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
-                    .font(.caption)
-                    .foregroundStyle(isDue ? .red : .secondary)
+                if isDue {
+                    Text("Due · \(reminder.nextDue, style: .relative) ago")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .monospacedDigit()
+                } else {
+                    Text(reminder.nextDue.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if isDue {

@@ -1,6 +1,5 @@
 import AppIntents
 import Foundation
-import WidgetKit
 
 // MARK: - Reminder as something Siri and Shortcuts can talk about
 
@@ -56,7 +55,6 @@ struct MarkNextDoneIntent: AppIntent {
         }
         let updated = store.markDone(target.id)
         await AlertScheduler.rescheduleAll()
-        WidgetCenter.shared.reloadAllTimelines()
         var message = "Done. \(target.title) is ticked off."
         if let updated {
             message += " Next one is \(updated.nextDue.formatted(.relative(presentation: .named)))."

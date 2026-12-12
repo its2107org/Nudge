@@ -74,7 +74,8 @@ enum AlertScheduler {
 
         // iOS keeps at most 64 pending notifications. Share the budget by time: the soonest alerts across
         // all reminders win, so one due in five minutes is never starved by one due next month.
-        let budget = notificationBudget(for: reminders.filter { !$0.isPaused })
+        let activeReminders = reminders.filter { !$0.isPaused }
+        let budget = notificationBudget(for: activeReminders)
 
         // Remove alarms that no longer belong to a reminder.
         let knownIDs = Set(reminders.flatMap(\.alarmIDs))
@@ -85,7 +86,7 @@ enum AlertScheduler {
         }
 
         for reminder in reminders {
-            await schedule(reminder, notificationCount: budget[reminder.id] ?? 0)
+            await schedule(reminder, notificationCount: budget[reminder.id] ?? 0, activeReminders: activeReminders)
         }
         try? await center.setBadgeCount(reminders.filter(\.isDue).count)
     }
@@ -133,7 +134,7 @@ enum AlertScheduler {
         return budget
     }
 
-    static func schedule(_ reminder: Reminder, notificationCount: Int) async {
+    static func schedule(_ reminder: Reminder, notificationCount: Int, activeReminders: [Reminder] = []) async {
         for id in reminder.alarmIDs { try? AlarmManager.shared.cancel(id: id) }
         var newAlarmIDs: [UUID] = []
         guard !reminder.isPaused else {
@@ -160,11 +161,13 @@ enum AlertScheduler {
         let start = alarmScheduled ? firstAlert.addingTimeInterval(nag) : firstAlert
         for index in 0..<notificationCount {
             let fireDate = start.addingTimeInterval(nag * Double(index))
+            let dueAtFire = activeReminders.filter { $0.nextDue <= fireDate }.count
             let content = UNMutableNotificationContent()
             content.title = reminder.title
             content.body = index == 0 && !alarmScheduled ? "Time for your \(reminder.title)." : "Still to do: \(reminder.title). Tap Done once it's done."
             if let site = reminder.suggestedSite { content.body += " Suggested spot: \(site)." }
             content.sound = .default
+            content.badge = NSNumber(value: max(dueAtFire, 1))
             content.interruptionLevel = .timeSensitive
             content.categoryIdentifier = NudgeNotification.category
             content.userInfo = [NudgeNotification.reminderKey: reminder.id.uuidString,

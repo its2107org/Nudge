@@ -255,16 +255,33 @@ struct DoneSheet: View {
 struct PermissionBanner: View {
     @State private var alarmsAllowed = true
     @State private var notificationsAllowed = true
+    @State private var notificationWarnings: [String] = []
     @Environment(\.scenePhase) private var scenePhase
+
+    private var hasIssue: Bool {
+        !alarmsAllowed || !notificationsAllowed || !notificationWarnings.isEmpty
+    }
+
+    private var headline: String {
+        (!alarmsAllowed || !notificationsAllowed)
+            ? "Nudge can't ring properly yet"
+            : "Check Nudge notification settings"
+    }
 
     var body: some View {
         Group {
-            if !alarmsAllowed || !notificationsAllowed {
+            if hasIssue {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Nudge can't ring properly yet", systemImage: "exclamationmark.triangle.fill")
+                    Label(headline, systemImage: "exclamationmark.triangle.fill")
                         .font(.headline)
-                    Text("Tap below, then turn on \(missing) for Nudge.")
-                        .font(.subheadline)
+                    if !alarmsAllowed || !notificationsAllowed {
+                        Text("Tap below, then turn on \(missing) for Nudge.")
+                            .font(.subheadline)
+                    }
+                    ForEach(notificationWarnings, id: \.self) { warning in
+                        Text(warning)
+                            .font(.subheadline)
+                    }
                     Button("Open Settings") {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
@@ -293,5 +310,22 @@ struct PermissionBanner: View {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         notificationsAllowed = settings.authorizationStatus == .authorized
         alarmsAllowed = AlarmManager.shared.authorizationState != .denied
+
+        var warnings: [String] = []
+        if notificationsAllowed {
+            if settings.scheduledDeliverySetting == .enabled {
+                warnings.append("Nudge is in Scheduled Summary, so reminders arrive late. In Settings, choose Immediate Delivery.")
+            }
+            if settings.alertSetting == .disabled {
+                warnings.append("Nudge's banners are turned off. In Settings, turn on Lock Screen and Banners.")
+            }
+            if settings.soundSetting == .disabled {
+                warnings.append("Nudge's sounds are off, so reminders are silent. In Settings, turn on Sounds.")
+            }
+            if settings.timeSensitiveSetting == .disabled {
+                warnings.append("Time Sensitive is off, so a Focus can hide reminders. In Settings, turn on Time Sensitive Notifications.")
+            }
+        }
+        notificationWarnings = warnings
     }
 }

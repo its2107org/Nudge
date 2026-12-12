@@ -99,22 +99,26 @@ final class ReminderStore: ObservableObject {
     }
 
     func upsert(_ reminder: Reminder) {
+        let shouldReloadWidgets: Bool
         if let index = data.reminders.firstIndex(where: { $0.id == reminder.id }) {
+            shouldReloadWidgets = Self.widgetStateChanged(from: data.reminders[index], to: reminder)
             data.reminders[index] = reminder
         } else {
+            shouldReloadWidgets = true
             data.reminders.append(reminder)
         }
-        persist()
+        persist(reloadWidgets: shouldReloadWidgets)
     }
 
     func delete(_ id: UUID) {
+        let countBefore = data.reminders.count
         data.reminders.removeAll { $0.id == id }
-        persist()
+        persist(reloadWidgets: data.reminders.count != countBefore)
     }
 
     func deleteLog(_ id: UUID) {
         data.log.removeAll { $0.id == id }
-        persist()
+        persist(reloadWidgets: false)
     }
 
     /// Marks a reminder as done. `restartFromNow` moves the rhythm so the next one is a full gap from now.
@@ -180,11 +184,22 @@ final class ReminderStore: ObservableObject {
         if let index = data.reminders.firstIndex(where: { $0.id == id }) {
             data.reminders[index] = reminder
         }
-        SharedStorage.save(data)
+        persist(reloadWidgets: false)
     }
 
-    private func persist() {
+    private func persist(reloadWidgets: Bool) {
         SharedStorage.save(data)
-        WidgetCenter.shared.reloadAllTimelines()
+        if reloadWidgets {
+            WidgetCenter.shared.reloadTimelines(ofKind: "NextReminder")
+        }
+    }
+
+    private static func widgetStateChanged(from old: Reminder, to new: Reminder) -> Bool {
+        old.title != new.title
+            || old.symbol != new.symbol
+            || old.nextDue != new.nextDue
+            || old.isPaused != new.isPaused
+            || old.suggestedSite != new.suggestedSite
+            || old.supplyWarning != new.supplyWarning
     }
 }

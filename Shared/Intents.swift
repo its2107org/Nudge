@@ -1,6 +1,5 @@
 import AppIntents
 import Foundation
-import WidgetKit
 import AlarmKit
 
 // MARK: - Buttons on the widget and the alarm
@@ -36,7 +35,6 @@ struct MarkDoneIntent: LiveActivityIntent {
                 await AlertScheduler.clearDeliveredBanners()
             }
         }
-        WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
 }
