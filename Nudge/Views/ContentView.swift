@@ -209,7 +209,11 @@ struct DoneSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        store.markDone(reminder.id, site: reminder.trackSites ? site : nil, restartFromNow: restartFromNow)
+                        // If it was already marked done elsewhere while this sheet was open, don't log it twice.
+                        store.reload()
+                        if store.reminder(reminder.id)?.nextDue == reminder.nextDue {
+                            store.markDone(reminder.id, site: reminder.trackSites ? site : nil, restartFromNow: restartFromNow)
+                        }
                         Task { await AlertScheduler.rescheduleAll() }
                         dismiss()
                     }

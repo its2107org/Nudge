@@ -15,6 +15,8 @@ enum NudgeNotification {
     static let category = "NUDGE_REMINDER"
     static let doneAction = "NUDGE_DONE"
     static let reminderKey = "reminderID"
+    /// The due time (seconds since 1970) of the occurrence a banner is about.
+    static let dueKey = "dueAt"
 }
 
 /// Sets up the alarm and the repeating notifications for every reminder.
@@ -47,6 +49,7 @@ enum AlertScheduler {
         let reminders = store.data.reminders
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
+        await clearDeliveredBanners()
 
         let active = reminders.filter { !$0.isPaused }
         let perReminder = active.isEmpty ? 0 : max(4, maxPendingNotifications / active.count)
@@ -63,6 +66,26 @@ enum AlertScheduler {
             await schedule(reminder, notificationCount: perReminder)
         }
         try? await center.setBadgeCount(reminders.filter(\.isDue).count)
+    }
+
+    /// Takes banners out of Notification Center once their reminder is done (or deleted or paused), so
+    /// an old "Still to do" can't be tapped later.
+    static func clearDeliveredBanners() async {
+        let store = ReminderStore.shared
+        store.reload()
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        let stale = delivered.filter { note in
+            let info = note.request.content.userInfo
+            guard let text = info[NudgeNotification.reminderKey] as? String, let id = UUID(uuidString: text) else { return false }
+            guard let reminder = store.reminder(id), reminder.isDue else { return true }
+            // Keep only banners for the occurrence that is due now.
+            if let due = info[NudgeNotification.dueKey] as? Double {
+                return abs(reminder.nextDue.timeIntervalSince1970 - due) > 60
+            }
+            return note.date < reminder.nextDue.addingTimeInterval(-60)
+        }
+        if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale.map(\.request.identifier)) }
     }
 
     static func schedule(_ reminder: Reminder, notificationCount: Int) async {
@@ -99,7 +122,8 @@ enum AlertScheduler {
             content.sound = .default
             content.interruptionLevel = .timeSensitive
             content.categoryIdentifier = NudgeNotification.category
-            content.userInfo = [NudgeNotification.reminderKey: reminder.id.uuidString]
+            content.userInfo = [NudgeNotification.reminderKey: reminder.id.uuidString,
+                                NudgeNotification.dueKey: reminder.nextDue.timeIntervalSince1970]
             content.threadIdentifier = reminder.id.uuidString
             let interval = max(fireDate.timeIntervalSinceNow, 1)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
@@ -126,7 +150,7 @@ enum AlertScheduler {
             schedule: .fixed(date),
             attributes: attributes,
             stopIntent: AlarmStoppedIntent(reminderID: reminder.id.uuidString),
-            secondaryIntent: MarkDoneIntent(reminderID: reminder.id.uuidString),
+            secondaryIntent: MarkDoneIntent(reminderID: reminder.id.uuidString, dueAt: reminder.nextDue.timeIntervalSince1970),
             sound: .default
         )
         do {

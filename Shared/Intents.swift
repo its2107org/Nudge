@@ -16,15 +16,25 @@ struct MarkDoneIntent: LiveActivityIntent {
 
     init() {}
 
-    init(reminderID: String) {
+    /// The due time (seconds since 1970) of the occurrence an alarm rang for; 0 from the widget.
+    @Parameter(title: "Due at")
+    var dueAt: Double
+
+    init(reminderID: String, dueAt: Double = 0) {
         self.reminderID = reminderID
+        self.dueAt = dueAt
     }
 
     @MainActor
     func perform() async throws -> some IntentResult {
         if let id = UUID(uuidString: reminderID) {
-            ReminderStore.shared.markDone(id)
-            await AlertScheduler.rescheduleAll()
+            // Only counts if it's still due: a widget or alarm can be a moment out of date.
+            let due = dueAt > 0 ? Date(timeIntervalSince1970: dueAt) : nil
+            if ReminderStore.shared.markDoneIfDue(id, dueAt: due) != nil {
+                await AlertScheduler.rescheduleAll()
+            } else {
+                await AlertScheduler.clearDeliveredBanners()
+            }
         }
         WidgetCenter.shared.reloadAllTimelines()
         return .result()

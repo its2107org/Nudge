@@ -149,6 +149,23 @@ final class ReminderStore: ObservableObject {
         return reminder
     }
 
+    /// "Done" from a notification, the alarm screen or the widget. These only ever offer Done for a reminder
+    /// that is due, so if it isn't due any more (already done in the app, or from another banner), nothing is
+    /// logged: an old banner can never record a second dose or skip the next one. `dueAt` is the due time the
+    /// banner was for, when known.
+    @discardableResult
+    func markDoneIfDue(_ id: UUID, dueAt: Date? = nil, at now: Date = Date()) -> Reminder? {
+        reload()
+        guard let reminder = reminder(id), !reminder.isPaused else { return nil }
+        if let dueAt {
+            // The banner or alarm is for exactly this occurrence (a clock a few seconds off doesn't matter).
+            guard abs(reminder.nextDue.timeIntervalSince(dueAt)) <= 60 else { return nil }
+        } else {
+            guard reminder.nextDue <= now.addingTimeInterval(60) else { return nil }
+        }
+        return markDone(id, at: now)
+    }
+
     func startNewPen(_ id: UUID) {
         guard var reminder = reminder(id) else { return }
         reminder.dosesLeft = reminder.dosesPerPen

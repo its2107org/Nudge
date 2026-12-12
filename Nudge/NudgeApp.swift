@@ -44,7 +44,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         guard response.actionIdentifier == NudgeNotification.doneAction,
               let idString = response.notification.request.content.userInfo[NudgeNotification.reminderKey] as? String,
               let id = UUID(uuidString: idString) else { return }
-        await MainActor.run { _ = ReminderStore.shared.markDone(id) }
-        await AlertScheduler.rescheduleAll()
+        let info = response.notification.request.content.userInfo
+        let dueAt = (info[NudgeNotification.dueKey] as? Double).map(Date.init(timeIntervalSince1970:))
+        let done = await MainActor.run { ReminderStore.shared.markDoneIfDue(id, dueAt: dueAt) != nil }
+        if done { await AlertScheduler.rescheduleAll() } else { await AlertScheduler.clearDeliveredBanners() }
     }
 }
