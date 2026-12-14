@@ -282,8 +282,14 @@ struct DoneSheet: View {
                         store.reload()
                         // Left open a while and the timing has changed (the next dose is now close, or
                         // the one offered has passed): show the choice as it is now and ask again.
-                        let now = reminder.catchUpOccurrence(doneAt: Date())
-                        if now != catchUp {
+                        let clock = Date()
+                        let now = reminder.catchUpOccurrence(doneAt: clock)
+                        // The offered dose's own time has just come: it is still the right one to record.
+                        let offeredArrived = countAsNext && now == nil && catchUp.map { offered in
+                            offered <= clock && reminder.previousScheduledTime(atOrBefore: clock)
+                                .map { abs($0.timeIntervalSince(offered)) < 1 } == true
+                        } == true
+                        if now != catchUp && !offeredArrived {
                             catchUp = now
                             countAsNext = true
                             choiceChanged = true
