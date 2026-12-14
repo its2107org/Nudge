@@ -163,17 +163,33 @@ struct Reminder: Codable, Identifiable, Hashable {
         return probe.nextOccurrence(after: date)
     }
 
-    /// Done for an overdue dose when the next one is close (within a quarter of the usual gap): like the usual
-    /// advice for a missed dose that's nearly time for the next, it counts as that next dose and the missed
-    /// one is skipped, so two never end up close together. Returns the occurrence it counts as, or nil when
-    /// it's simply a late dose.
+    /// The latest scheduled time at or before `date` (for "every N hours": counted from `nextDue`).
+    func previousScheduledTime(atOrBefore date: Date) -> Date? {
+        switch schedule {
+        case .every(let hours):
+            let step = max(hours, 0.25) * 3600
+            guard nextDue <= date else { return nil }
+            return nextDue.addingTimeInterval(floor(date.timeIntervalSince(nextDue) / step) * step)
+        case .weekdays(let days, let hour, let minute):
+            let calendar = Calendar.current
+            for back in 0..<8 {
+                guard let day = calendar.date(byAdding: .day, value: -back, to: date),
+                      let slot = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) else { continue }
+                if slot <= date, days.contains(calendar.component(.weekday, from: slot)) { return slot }
+            }
+            return nil
+        }
+    }
+
+    /// Done for an overdue dose when the next one is close: within a quarter of the gap that leads up to
+    /// it (the gap from the scheduled time before it). Like the usual advice for a missed dose when it's
+    /// nearly time for the next, it counts as that next dose and the missed one is skipped, so two never
+    /// end up close together. Returns the occurrence it counts as, or nil when it's simply a late dose.
     func catchUpOccurrence(doneAt now: Date) -> Date? {
         guard nextDue <= now else { return nil }
         let following = nextOccurrence(after: now)
-        var probe = self
-        probe.nextDue = following
-        let afterThat = probe.nextOccurrence(after: following)
-        let gap = afterThat.timeIntervalSince(following)
+        guard let before = previousScheduledTime(atOrBefore: now) else { return nil }
+        let gap = following.timeIntervalSince(before)
         guard gap > 0, following.timeIntervalSince(now) < gap / 4 else { return nil }
         return following
     }
@@ -217,6 +233,8 @@ struct LogEntry: Codable, Identifiable, Hashable {
     var previousLastSite: String?
     var previousDosesLeft: Int?
     var resultingNextDue: Date?
+    var resultingDosesLeft: Int?
+    var resultingLastSite: String?
 }
 
 struct NudgeData: Codable {

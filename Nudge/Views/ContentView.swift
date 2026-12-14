@@ -55,7 +55,7 @@ struct RemindersView: View {
                             .background(Color.yellow.opacity(0.25), in: RoundedRectangle(cornerRadius: 16))
                     }
                     PermissionBanner()
-                    if store.reminders.isEmpty {
+                    if store.reminders.isEmpty && !store.unreadable {
                         EmptyStateView(
                             addInjection: { editing = Reminder.injectionPreset() },
                             addOther: { addingNew = true }
@@ -77,6 +77,7 @@ struct RemindersView: View {
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button { addingNew = true } label: { Image(systemName: "plus") }
+                        .disabled(store.unreadable)
                         .accessibilityLabel("Add reminder")
                 }
             }
@@ -206,7 +207,14 @@ struct DoneSheet: View {
     /// For a missed dose with the next one nearly due: count this as that next one (skipping the missed one).
     @State private var countAsNext = true
 
-    private var catchUp: Date? { reminder.catchUpOccurrence(doneAt: Date()) }
+    /// Worked out once, when the sheet opens: the choice shown is the choice made, even if the clock moves
+    /// on while it's open.
+    private let catchUp: Date?
+
+    init(reminder: Reminder) {
+        self.reminder = reminder
+        self.catchUp = reminder.catchUpOccurrence(doneAt: Date())
+    }
 
     private var minutesLate: Int {
         Int(Date().timeIntervalSince(reminder.nextDue) / 60)
@@ -263,7 +271,7 @@ struct DoneSheet: View {
                         if store.reminder(reminder.id)?.nextDue == reminder.nextDue {
                             store.markDone(reminder.id, site: reminder.trackSites ? site : nil,
                                            restartFromNow: restartFromNow && !(catchUp != nil && countAsNext),
-                                           catchUp: countAsNext)
+                                           catchUp: catchUp != nil && countAsNext)
                         }
                         Task { await AlertScheduler.rescheduleAll() }
                         dismiss()

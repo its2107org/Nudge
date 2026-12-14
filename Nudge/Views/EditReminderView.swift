@@ -197,7 +197,8 @@ struct EditReminderView: View {
             } else {
                 // New or rescheduled: the next matching day from now, but never a day already done (a dose
                 // marked done today or early for a later day must not come back because the time changed).
-                let from = max(now, store.dayAfterLastDose(for: reminder.id, now: now))
+                // (One second before the day starts, so a midnight time on that day still counts.)
+                let from = max(now, store.dayAfterLastDose(for: reminder.id, now: now).addingTimeInterval(-1))
                 reminder.nextDue = reminder.nextScheduledTime(after: from) ?? reminder.nextDue
             }
         } else if let saved, case .weekdays = reminder.schedule {

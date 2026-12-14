@@ -72,7 +72,11 @@ enum AlertScheduler {
         guard !store.unreadable else { return }
         let reminders = store.data.reminders
         let center = UNUserNotificationCenter.current()
-        center.removeAllPendingNotificationRequests()
+        // The old alerts are removed by name and the new ones get fresh names, so a removal still on its
+        // way can never take out a just-added alert. (Removed first: iOS keeps only 64 waiting.)
+        let old = await center.pendingNotificationRequests().map(\.identifier)
+        if !old.isEmpty { center.removePendingNotificationRequests(withIdentifiers: old) }
+        generation = String(UUID().uuidString.prefix(8))
         await clearDeliveredBanners()
 
         // iOS keeps at most 64 pending notifications. Share the budget by time: the soonest alerts across
@@ -100,6 +104,8 @@ enum AlertScheduler {
     static func clearDeliveredBanners() async {
         let store = ReminderStore.shared
         store.reload()
+        // Can't tell which are stale while the reminders can't be read: leave them all.
+        guard !store.unreadable else { return }
         let center = UNUserNotificationCenter.current()
         let delivered = await center.deliveredNotifications()
         let stale = delivered.filter { note in
@@ -113,6 +119,7 @@ enum AlertScheduler {
             return note.date < reminder.nextDue.addingTimeInterval(-60)
         }
         if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale.map(\.request.identifier)) }
+        try? await center.setBadgeCount(store.data.reminders.filter(\.isDue).count)
     }
 
     /// When a reminder's alerts start: its due time, or (already overdue) shortly from now, but not before a
@@ -202,7 +209,7 @@ enum AlertScheduler {
             content.threadIdentifier = reminder.id.uuidString
             let interval = max(fireDate.timeIntervalSinceNow, 1)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
-            let request = UNNotificationRequest(identifier: "\(reminder.id.uuidString)-\(index)", content: content, trigger: trigger)
+            let request = UNNotificationRequest(identifier: "\(reminder.id.uuidString)-g\(generation)-\(index)", content: content, trigger: trigger)
             do {
                 try await center.add(request)
             } catch {
@@ -210,6 +217,9 @@ enum AlertScheduler {
             }
         }
     }
+
+    /// Names this rebuild's notifications apart from the last one's.
+    private static var generation = "0"
 
     /// Set when iOS refused an alarm or notification in the last rebuild (shown as a warning in the app).
     static var schedulingFailed = false

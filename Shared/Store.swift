@@ -57,7 +57,13 @@ enum SharedStorage {
         } else if status != errSecItemNotFound {
             keychainBroken = true
         }
-        let file = (try? Data(contentsOf: fallbackURL)).flatMap { try? JSONDecoder().decode(NudgeData.self, from: $0) }
+        var file: NudgeData?
+        if FileManager.default.fileExists(atPath: fallbackURL.path) {
+            // A back-up file that's there but can't be read or understood: never treat it as "nothing saved".
+            guard let bytes = try? Data(contentsOf: fallbackURL),
+                  let decoded = try? JSONDecoder().decode(NudgeData.self, from: bytes) else { return .unreadable }
+            file = decoded
+        }
         // A save that couldn't reach the keychain went to the back-up file: whichever was saved later wins,
         // so an older keychain copy can't bring back a dose already marked done.
         switch (keychain, file) {
@@ -140,7 +146,8 @@ final class ReminderStore: ObservableObject {
         reminders.filter(\.isDue)
     }
 
-    func upsert(_ reminder: Reminder) {
+    @discardableResult
+    func upsert(_ reminder: Reminder) -> Bool {
         let shouldReloadWidgets: Bool
         if let index = data.reminders.firstIndex(where: { $0.id == reminder.id }) {
             shouldReloadWidgets = Self.widgetStateChanged(from: data.reminders[index], to: reminder)
@@ -149,7 +156,7 @@ final class ReminderStore: ObservableObject {
             shouldReloadWidgets = true
             data.reminders.append(reminder)
         }
-        persist(reloadWidgets: shouldReloadWidgets)
+        return persist(reloadWidgets: shouldReloadWidgets)
     }
 
     func delete(_ id: UUID) {
@@ -204,13 +211,16 @@ final class ReminderStore: ObservableObject {
             previousNextDue: before.nextDue,
             previousLastSite: before.lastSite,
             previousDosesLeft: before.trackSupply ? before.dosesLeft : nil,
-            resultingNextDue: reminder.nextDue
+            resultingNextDue: reminder.nextDue,
+            resultingDosesLeft: reminder.trackSupply ? reminder.dosesLeft : nil,
+            resultingLastSite: reminder.lastSite
         ))
         if data.log.count > 1000 {
             data.log.sort { $0.doneDate < $1.doneDate }
             data.log.removeFirst(data.log.count - 1000)
         }
-        upsert(reminder)
+        // Only report it done if it was really saved.
+        guard upsert(reminder) else { return nil }
         return reminder
     }
 
@@ -224,9 +234,9 @@ final class ReminderStore: ObservableObject {
         guard let reminder = reminder(id), !reminder.isPaused else { return nil }
         if let dueAt {
             // Exactly this occurrence (saved times round-trip to well under a second), and it must be due.
-            guard abs(reminder.nextDue.timeIntervalSince(dueAt)) < 1, reminder.nextDue <= now.addingTimeInterval(5) else { return nil }
+            guard abs(reminder.nextDue.timeIntervalSince(dueAt)) < 1, reminder.nextDue <= now.addingTimeInterval(1) else { return nil }
         } else {
-            guard reminder.nextDue <= now.addingTimeInterval(5) else { return nil }
+            guard reminder.nextDue <= now.addingTimeInterval(1) else { return nil }
         }
         return markDone(id, at: now)
     }
@@ -234,7 +244,11 @@ final class ReminderStore: ObservableObject {
     /// The most recent Done for this reminder can be undone while nothing has changed since.
     func canUndo(_ entry: LogEntry) -> Bool {
         guard let resulting = entry.resultingNextDue, entry.previousNextDue != nil,
-              let reminder = reminder(entry.reminderID), reminder.nextDue == resulting else { return false }
+              let reminder = reminder(entry.reminderID), reminder.nextDue == resulting,
+              // Nothing else changed since (a new pen, a different spot): Undo would put those back wrongly.
+              entry.resultingDosesLeft == (reminder.trackSupply ? reminder.dosesLeft : nil),
+              entry.resultingLastSite == reminder.lastSite,
+              entry.previousDosesLeft.map({ $0 <= reminder.dosesPerPen }) ?? true else { return false }
         let latest = data.log.filter { $0.reminderID == entry.reminderID }.max { $0.doneDate < $1.doneDate }
         return latest?.id == entry.id
     }
@@ -249,8 +263,7 @@ final class ReminderStore: ObservableObject {
         reminder.lastSite = entry.previousLastSite
         if let doses = entry.previousDosesLeft { reminder.dosesLeft = doses }
         data.log.removeAll { $0.id == entryID }
-        upsert(reminder)
-        return true
+        return upsert(reminder)
     }
 
     /// The alarm's Stop: alert again for this occurrence only after the repeat gap.
@@ -263,30 +276,46 @@ final class ReminderStore: ObservableObject {
         persist(reloadWidgets: false)
     }
 
-    /// After a time-zone change (travel), reminders on set days move to that day and time where you are now.
-    /// One already overdue stays overdue; one done early isn't brought back.
+    /// After a time-zone change (travel), reminders on set days keep their day and move to that time where
+    /// you are now (8 AM stays 8 AM local). If that time has already passed here, the dose is due now rather
+    /// than quietly skipped.
     func realignToTimeZone() {
         let key = "NudgeLastTimeZone"
-        let current = TimeZone.current.identifier
         let defaults = UserDefaults.standard
-        let previous = defaults.string(forKey: key)
-        defaults.set(current, forKey: key)
-        guard let previous, previous != current else { return }
+        let current = TimeZone.current
+        guard let previousID = defaults.string(forKey: key) else {
+            defaults.set(current.identifier, forKey: key)
+            return
+        }
+        guard previousID != current.identifier, let previous = TimeZone(identifier: previousID) else { return }
         reload()
+        // Try again once the reminders can be read (the marker is only moved after it's done).
         guard !unreadable else { return }
         let now = Date()
+        var oldCalendar = Calendar.current
+        oldCalendar.timeZone = previous
+        var newCalendar = Calendar.current
+        newCalendar.timeZone = current
         var changed = false
         for index in data.reminders.indices {
             var reminder = data.reminders[index]
-            guard case .weekdays = reminder.schedule, !reminder.isPaused, reminder.nextDue > now else { continue }
-            let from = max(now, dayAfterLastDose(for: reminder.id, now: now))
-            if let realigned = reminder.nextScheduledTime(after: from), realigned != reminder.nextDue {
+            guard case .weekdays(_, let hour, let minute) = reminder.schedule, !reminder.isPaused,
+                  reminder.nextDue > now else { continue }
+            // The day it was due on, as it was where you were, at the same clock time where you are now.
+            var parts = oldCalendar.dateComponents([.year, .month, .day], from: reminder.nextDue)
+            parts.hour = hour
+            parts.minute = minute
+            parts.second = 0
+            if let realigned = newCalendar.date(from: parts), realigned != reminder.nextDue {
                 reminder.nextDue = realigned
                 data.reminders[index] = reminder
                 changed = true
             }
         }
-        if changed { persist(reloadWidgets: true) }
+        if changed {
+            guard persist(reloadWidgets: true) else { return }
+        }
+        defaults.set(current.identifier, forKey: key)
     }
 
     /// For set days (one dose a day): the start of the day after the last logged dose's day, so changing the
@@ -317,13 +346,19 @@ final class ReminderStore: ObservableObject {
         persist(reloadWidgets: false)
     }
 
-    private func persist(reloadWidgets: Bool) {
+    /// Returns false if it couldn't be saved; what's shown then goes back to what is really saved.
+    @discardableResult
+    private func persist(reloadWidgets: Bool) -> Bool {
         // Never save over data that couldn't be read (that would wipe it).
-        guard !unreadable else { return }
-        SharedStorage.save(data)
+        guard !unreadable else { return false }
+        guard SharedStorage.save(data) else {
+            reload()
+            return false
+        }
         if reloadWidgets {
             WidgetCenter.shared.reloadTimelines(ofKind: "NextReminder")
         }
+        return true
     }
 
     private static func widgetStateChanged(from old: Reminder, to new: Reminder) -> Bool {

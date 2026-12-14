@@ -87,7 +87,9 @@ struct MarkNextDoneIntent: AppIntent {
             if let skipped = entry.skippedDue {
                 message += " The missed \(skipped.formatted(date: .abbreviated, time: .shortened)) dose was skipped, because the next one was nearly due."
             }
-            if let site = entry.site { message += " Logged spot: \(site)." }
+            if let site = entry.site {
+                message += entry.siteSuggestedOnly == true ? " Suggested spot: \(site) (logged as a suggestion)." : " Spot: \(site)."
+            }
         }
         message += " Next one is \(updated.nextDue.formatted(.relative(presentation: .named)))."
         if let warning = updated.supplyWarning { message += " \(warning)." }
@@ -103,6 +105,9 @@ struct NextReminderIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = ReminderStore.shared
         store.reload()
+        if store.unreadable {
+            return .result(dialog: "Nudge can't read your reminders until you unlock your iPhone.")
+        }
         guard let next = store.mostUrgent else {
             return .result(dialog: "You don't have any reminders set up yet.")
         }
