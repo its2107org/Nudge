@@ -220,11 +220,12 @@ struct DoneSheet: View {
 
     /// Worked out once, when the sheet opens: the choice shown is the choice made, even if the clock moves
     /// on while it's open.
-    private let catchUp: Date?
+    @State private var catchUp: Date?
+    @State private var choiceChanged = false
 
     init(reminder: Reminder) {
         self.reminder = reminder
-        self.catchUp = reminder.catchUpOccurrence(doneAt: Date())
+        _catchUp = State(initialValue: reminder.catchUpOccurrence(doneAt: Date()))
     }
 
     private var minutesLate: Int {
@@ -279,6 +280,15 @@ struct DoneSheet: View {
                     Button("Done") {
                         // If it was already marked done elsewhere while this sheet was open, don't log it twice.
                         store.reload()
+                        // Left open a while and the timing has changed (the next dose is now close, or
+                        // the one offered has passed): show the choice as it is now and ask again.
+                        let now = reminder.catchUpOccurrence(doneAt: Date())
+                        if now != catchUp {
+                            catchUp = now
+                            countAsNext = true
+                            choiceChanged = true
+                            return
+                        }
                         if store.reminder(reminder.id)?.nextDue == reminder.nextDue {
                             let counting = countAsNext ? catchUp : nil
                             let saved = store.markDone(reminder.id, site: reminder.trackSites ? site : nil,
@@ -297,6 +307,11 @@ struct DoneSheet: View {
                 }
             }
             .onAppear { site = reminder.suggestedSite ?? reminder.sites.first ?? "" }
+            .alert("Please check again", isPresented: $choiceChanged) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Time has moved on while this was open, so the choice for the next dose has changed. Check it, then tap Done again.")
+            }
             .alert("Not recorded", isPresented: $notSaved) {
                 Button("OK", role: .cancel) {}
             } message: {

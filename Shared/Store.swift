@@ -179,7 +179,7 @@ final class ReminderStore: ObservableObject {
     /// be later than the missed one and no later than the next one now).
     func markDone(_ id: UUID, site: String? = nil, restartFromNow: Bool = false, catchUp: Bool = true,
                   countAs: Date? = nil, at now: Date = Date()) -> Reminder? {
-        realignToTimeZone()
+        guard realignToTimeZone() else { return nil }
         reload()
         guard !unreadable, var reminder = reminder(id) else { return nil }
         let before = reminder
@@ -189,9 +189,14 @@ final class ReminderStore: ObservableObject {
         var counted: Date?
         if !restartFromNow {
             if let countAs {
-                if reminder.nextDue <= now, countAs > reminder.nextDue, countAs <= reminder.nextOccurrence(after: now) {
-                    counted = countAs
-                }
+                // Still the dose it should count as now: the next one, or (if its time has just come) the
+                // latest one. Anything else is out of date: nothing is recorded, so it can be chosen again.
+                let upcoming = reminder.nextOccurrence(after: now)
+                let latest = reminder.previousScheduledTime(atOrBefore: now)
+                let current = countAs > now ? abs(countAs.timeIntervalSince(upcoming)) < 1
+                                            : latest.map { abs(countAs.timeIntervalSince($0)) < 1 } ?? false
+                guard reminder.nextDue <= now, countAs > reminder.nextDue, current else { return nil }
+                counted = countAs
             } else if catchUp {
                 counted = reminder.catchUpOccurrence(doneAt: now)
             }
@@ -244,7 +249,7 @@ final class ReminderStore: ObservableObject {
     /// banner, alarm or widget was showing, when known: it must be exactly the occurrence due now.
     @discardableResult
     func markDoneIfDue(_ id: UUID, dueAt: Date? = nil, at now: Date = Date()) -> Reminder? {
-        realignToTimeZone()
+        guard realignToTimeZone() else { return nil }
         reload()
         guard let reminder = reminder(id), !reminder.isPaused else { return nil }
         if let dueAt {
@@ -294,18 +299,23 @@ final class ReminderStore: ObservableObject {
     /// After a time-zone change (travel), reminders on set days keep their day and move to that time where
     /// you are now (8 AM stays 8 AM local). If that time has already passed here, the dose is due now rather
     /// than quietly skipped.
-    func realignToTimeZone() {
+    /// Returns false if the reminders couldn't be read or the change couldn't be saved (then nothing that
+    /// depends on it should go ahead).
+    @discardableResult
+    func realignToTimeZone() -> Bool {
         reload()
-        guard !unreadable else { return }
+        guard !unreadable else { return false }
         // The time zone the due times were worked out in is kept with the reminders themselves, so the app,
-        // the widget and Siri all agree on it.
+        // the widget and Siri all agree on it. (Earlier versions kept it in the app's own settings.)
         let current = TimeZone.current
-        guard let previousID = data.timeZone else {
-            data.timeZone = current.identifier
-            if !data.reminders.isEmpty { persist(reloadWidgets: false) }
-            return
+        let previousID = data.timeZone ?? UserDefaults.standard.string(forKey: "NudgeLastTimeZone")
+        guard let previousID, previousID != current.identifier, let previous = TimeZone(identifier: previousID) else {
+            if data.timeZone == nil {
+                data.timeZone = current.identifier
+                if !data.reminders.isEmpty { return persist(reloadWidgets: false) }
+            }
+            return true
         }
-        guard previousID != current.identifier, let previous = TimeZone(identifier: previousID) else { return }
         let now = Date()
         var oldCalendar = Calendar.current
         oldCalendar.timeZone = previous
@@ -326,7 +336,7 @@ final class ReminderStore: ObservableObject {
             }
         }
         data.timeZone = current.identifier
-        persist(reloadWidgets: true)
+        return persist(reloadWidgets: true)
     }
 
     /// For set days (one dose a day): the start of the day after the last logged dose's day, so changing the
