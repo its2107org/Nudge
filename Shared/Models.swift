@@ -10,7 +10,8 @@ enum ReminderSchedule: Codable, Hashable {
     var summary: String {
         switch self {
         case .every(let hours):
-            return "Every \(ReminderSchedule.describe(hours: hours))"
+            let text = ReminderSchedule.describe(hours: hours)
+            return "Every \(text == "1 day" ? "day" : text)"
         case .weekdays(let days, let hour, let minute):
             let symbols = Calendar.current.shortWeekdaySymbols
             let names = days.sorted().compactMap { (1...7).contains($0) ? symbols[$0 - 1] : nil }
@@ -28,7 +29,7 @@ enum ReminderSchedule: Codable, Hashable {
         let days = totalHours / 24
         let rest = totalHours % 24
         if days == 0 { return "\(rest) hour\(rest == 1 ? "" : "s")" }
-        if rest == 0 { return days == 1 ? "day" : "\(days) days" }
+        if rest == 0 { return days == 1 ? "1 day" : "\(days) days" }
         if rest == 12 { return "\(days)½ days" }
         return "\(days) day\(days == 1 ? "" : "s") \(rest) hour\(rest == 1 ? "" : "s")"
     }
@@ -63,6 +64,50 @@ struct Reminder: Codable, Identifiable, Hashable {
     /// AlarmKit alarms currently scheduled for this reminder.
     var alarmIDs: [UUID] = []
 
+    /// After the alarm's Stop: don't alert again before this time (for the occurrence in `snoozedFor`),
+    /// so opening the app doesn't undo a snooze.
+    var snoozedUntil: Date?
+    var snoozedFor: Date?
+
+    init(id: UUID = UUID(), title: String, symbol: String = "bell.fill", schedule: ReminderSchedule, nextDue: Date,
+         nagMinutes: Int = 5, useAlarm: Bool = true, isPaused: Bool = false, trackSites: Bool = false,
+         sites: [String] = Reminder.defaultSites, lastSite: String? = nil, trackSupply: Bool = false,
+         dosesPerPen: Int = 4, dosesLeft: Int = 4, doseNote: String = "", alarmIDs: [UUID] = []) {
+        self.id = id; self.title = title; self.symbol = symbol; self.schedule = schedule; self.nextDue = nextDue
+        self.nagMinutes = nagMinutes; self.useAlarm = useAlarm; self.isPaused = isPaused; self.trackSites = trackSites
+        self.sites = sites; self.lastSite = lastSite; self.trackSupply = trackSupply; self.dosesPerPen = dosesPerPen
+        self.dosesLeft = dosesLeft; self.doseNote = doseNote; self.alarmIDs = alarmIDs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, symbol, schedule, nextDue, nagMinutes, useAlarm, isPaused, trackSites, sites, lastSite
+        case trackSupply, dosesPerPen, dosesLeft, doseNote, alarmIDs, snoozedUntil, snoozedFor
+    }
+
+    /// Reads saved reminders field by field, so a setting added in a later version (missing from older
+    /// saves) takes its default instead of making the whole save unreadable.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        schedule = try c.decode(ReminderSchedule.self, forKey: .schedule)
+        nextDue = try c.decode(Date.self, forKey: .nextDue)
+        symbol = try c.decodeIfPresent(String.self, forKey: .symbol) ?? "bell.fill"
+        nagMinutes = try c.decodeIfPresent(Int.self, forKey: .nagMinutes) ?? 5
+        useAlarm = try c.decodeIfPresent(Bool.self, forKey: .useAlarm) ?? true
+        isPaused = try c.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false
+        trackSites = try c.decodeIfPresent(Bool.self, forKey: .trackSites) ?? false
+        sites = try c.decodeIfPresent([String].self, forKey: .sites) ?? Reminder.defaultSites
+        lastSite = try c.decodeIfPresent(String.self, forKey: .lastSite)
+        trackSupply = try c.decodeIfPresent(Bool.self, forKey: .trackSupply) ?? false
+        dosesPerPen = try c.decodeIfPresent(Int.self, forKey: .dosesPerPen) ?? 4
+        dosesLeft = try c.decodeIfPresent(Int.self, forKey: .dosesLeft) ?? 4
+        doseNote = try c.decodeIfPresent(String.self, forKey: .doseNote) ?? ""
+        alarmIDs = try c.decodeIfPresent([UUID].self, forKey: .alarmIDs) ?? []
+        snoozedUntil = try c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
+        snoozedFor = try c.decodeIfPresent(Date.self, forKey: .snoozedFor)
+    }
+
     static let defaultSites = ["Tummy (left)", "Tummy (right)", "Left thigh", "Right thigh", "Left arm", "Right arm"]
 
     var isDue: Bool { !isPaused && nextDue <= Date() }
@@ -85,9 +130,11 @@ struct Reminder: Codable, Identifiable, Hashable {
         switch schedule {
         case .every(let hours):
             let step = max(hours, 0.25) * 3600
-            var next = nextDue
-            if next > date { next = next.addingTimeInterval(step) }
-            while next <= date { next = next.addingTimeInterval(step) }
+            if nextDue > date { return nextDue.addingTimeInterval(step) }
+            // Whole steps past `date` in one go (a date far in the past mustn't mean a long loop).
+            let steps = floor(date.timeIntervalSince(nextDue) / step) + 1
+            var next = nextDue.addingTimeInterval(steps * step)
+            if next <= date { next = next.addingTimeInterval(step) }
             return next
         case .weekdays(let days, let hour, let minute):
             let validDays = days.filter { (1...7).contains($0) }
@@ -106,6 +153,29 @@ struct Reminder: Codable, Identifiable, Hashable {
             }
             return best ?? date.addingTimeInterval(7 * 86400)
         }
+    }
+
+    /// For set days: the first matching day and time after `date` (ignoring when it's due now).
+    func nextScheduledTime(after date: Date) -> Date? {
+        guard case .weekdays(let days, _, _) = schedule, days.contains(where: { (1...7).contains($0) }) else { return nil }
+        var probe = self
+        probe.nextDue = date
+        return probe.nextOccurrence(after: date)
+    }
+
+    /// Done for an overdue dose when the next one is close (within a quarter of the usual gap): like the usual
+    /// advice for a missed dose that's nearly time for the next, it counts as that next dose and the missed
+    /// one is skipped, so two never end up close together. Returns the occurrence it counts as, or nil when
+    /// it's simply a late dose.
+    func catchUpOccurrence(doneAt now: Date) -> Date? {
+        guard nextDue <= now else { return nil }
+        let following = nextOccurrence(after: now)
+        var probe = self
+        probe.nextDue = following
+        let afterThat = probe.nextOccurrence(after: following)
+        let gap = afterThat.timeIntervalSince(following)
+        guard gap > 0, following.timeIntervalSince(now) < gap / 4 else { return nil }
+        return following
     }
 
     static func injectionPreset() -> Reminder {
@@ -138,9 +208,33 @@ struct LogEntry: Codable, Identifiable, Hashable {
     var doneDate: Date
     var site: String?
     var doseNote: String?
+    /// The spot was Nudge's suggestion, not chosen (Done from a banner, widget, alarm or Siri).
+    var siteSuggestedOnly: Bool?
+    /// An earlier dose that was missed and skipped because this one was nearer the next time.
+    var skippedDue: Date?
+    // How the reminder was before this Done, so it can be undone.
+    var previousNextDue: Date?
+    var previousLastSite: String?
+    var previousDosesLeft: Int?
+    var resultingNextDue: Date?
 }
 
 struct NudgeData: Codable {
     var reminders: [Reminder] = []
     var log: [LogEntry] = []
+    /// When this copy was saved: the newer of the keychain and the back-up file wins.
+    var savedAt: Date?
+
+    init(reminders: [Reminder] = [], log: [LogEntry] = [], savedAt: Date? = nil) {
+        self.reminders = reminders; self.log = log; self.savedAt = savedAt
+    }
+
+    private enum CodingKeys: String, CodingKey { case reminders, log, savedAt }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reminders = try c.decodeIfPresent([Reminder].self, forKey: .reminders) ?? []
+        log = try c.decodeIfPresent([LogEntry].self, forKey: .log) ?? []
+        savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt)
+    }
 }

@@ -15,7 +15,7 @@ struct MarkDoneIntent: LiveActivityIntent {
 
     init() {}
 
-    /// The due time (seconds since 1970) of the occurrence an alarm rang for; 0 from the widget.
+    /// The due time (seconds since 1970) of the occurrence an alarm rang for or the widget showed.
     @Parameter(title: "Due at")
     var dueAt: Double
 
@@ -59,10 +59,10 @@ struct AlarmStoppedIntent: LiveActivityIntent {
         let store = ReminderStore.shared
         store.reload()
         if let id = UUID(uuidString: reminderID), let reminder = store.reminder(id), reminder.isDue {
-            let next = Date().addingTimeInterval(TimeInterval(max(reminder.nagMinutes, 1) * 60))
-            if let alarmID = await AlertScheduler.scheduleAlarm(for: reminder, at: next) {
-                store.setAlarmIDs(reminder.alarmIDs + [alarmID], for: id)
-            }
+            // Saved as a snooze for this occurrence, then the one rebuild (never at the same time as a Done)
+            // sets the next alarm: it rings again after the gap, and opening the app doesn't undo that.
+            store.snooze(id, until: Date().addingTimeInterval(TimeInterval(max(reminder.nagMinutes, 1) * 60)))
+            await AlertScheduler.rescheduleAll()
         }
         return .result()
     }

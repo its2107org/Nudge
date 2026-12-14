@@ -67,6 +67,9 @@ enum AlertScheduler {
     private static func rebuild() async {
         let store = ReminderStore.shared
         store.reload()
+        // Saved reminders can't be read just now (iPhone not unlocked since restart): leave every alert as
+        // it is rather than rebuilding from nothing.
+        guard !store.unreadable else { return }
         let reminders = store.data.reminders
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
@@ -85,6 +88,7 @@ enum AlertScheduler {
             }
         }
 
+        schedulingFailed = false
         for reminder in reminders {
             await schedule(reminder, notificationCount: budget[reminder.id] ?? 0, activeReminders: activeReminders)
         }
@@ -111,24 +115,51 @@ enum AlertScheduler {
         if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale.map(\.request.identifier)) }
     }
 
-    /// How many back-up notifications each reminder gets, soonest first, within the overall limit.
+    /// When a reminder's alerts start: its due time, or (already overdue) shortly from now, but not before a
+    /// snooze from the alarm's Stop for this same occurrence runs out.
+    static func firstAlert(for reminder: Reminder, now: Date = Date()) -> Date {
+        if reminder.nextDue > now { return reminder.nextDue }
+        var first = now.addingTimeInterval(30)
+        if let until = reminder.snoozedUntil, reminder.snoozedFor == reminder.nextDue, until > first { first = until }
+        return first
+    }
+
+    /// The back-up notification times for a reminder: every repeat gap for the first dozen, then hourly, so a
+    /// dose that's missed for hours still gets reminders (not just for the first hour or so).
+    static func backupDates(for reminder: Reminder, alarmScheduled: Bool, now: Date = Date()) -> [Date] {
+        let nag = TimeInterval(max(reminder.nagMinutes, 1) * 60)
+        let first = firstAlert(for: reminder, now: now)
+        var date = alarmScheduled ? first.addingTimeInterval(nag) : first
+        var dates: [Date] = []
+        for index in 0..<maxPendingNotifications {
+            dates.append(date)
+            date = date.addingTimeInterval(index < 11 ? nag : max(nag, 3600))
+        }
+        return dates
+    }
+
+    /// How many back-up notifications each reminder gets, within iOS's overall limit: each gets a fair share
+    /// first (soonest reminders first, so every one has at least its first alert), then the rest of the slots
+    /// go to the soonest remaining alerts.
     static func notificationBudget(for reminders: [Reminder], now: Date = Date()) -> [UUID: Int] {
         let alarms = AlarmManager.shared.authorizationState == .authorized
         var lists: [UUID: [Date]] = [:]
         for reminder in reminders {
-            let nag = TimeInterval(max(reminder.nagMinutes, 1) * 60)
-            let firstAlert = reminder.nextDue > now ? reminder.nextDue : now.addingTimeInterval(30)
-            let start = reminder.useAlarm && alarms ? firstAlert.addingTimeInterval(nag) : firstAlert
-            lists[reminder.id] = (0..<maxPendingNotifications).map { start.addingTimeInterval(nag * Double($0)) }
+            lists[reminder.id] = backupDates(for: reminder, alarmScheduled: reminder.useAlarm && alarms, now: now)
         }
         var budget: [UUID: Int] = [:]
-        // Every reminder first gets its own first alert (soonest reminders first), so none is ever left with none.
-        let firsts = lists.compactMap { id, dates in dates.first.map { (id, $0) } }.sorted { $0.1 < $1.1 }
-        for (id, _) in firsts.prefix(maxPendingNotifications) { budget[id] = 1 }
-        // The rest of the slots go to the soonest remaining alerts across all reminders.
-        let left = maxPendingNotifications - budget.count
+        guard !lists.isEmpty else { return budget }
+        let bySoonest = lists.compactMap { id, dates in dates.first.map { (id, $0) } }.sorted { $0.1 < $1.1 }.map(\.0)
+        let fair = max(maxPendingNotifications / lists.count, 1)
+        var used = 0
+        for id in bySoonest where used < maxPendingNotifications {
+            let share = min(fair, lists[id]?.count ?? 0, maxPendingNotifications - used)
+            budget[id] = share
+            used += share
+        }
+        let left = maxPendingNotifications - used
         if left > 0 {
-            let rest = lists.flatMap { id, dates in budget[id] == nil ? [] : dates.dropFirst().map { (id, $0) } }
+            let rest = lists.flatMap { id, dates in dates.dropFirst(budget[id] ?? dates.count).map { (id, $0) } }
             for (id, _) in rest.sorted(by: { $0.1 < $1.1 }).prefix(left) { budget[id, default: 0] += 1 }
         }
         return budget
@@ -142,10 +173,7 @@ enum AlertScheduler {
             return
         }
 
-        let now = Date()
-        let nag = TimeInterval(max(reminder.nagMinutes, 1) * 60)
-        // If it's already overdue, start alerting again shortly.
-        let firstAlert = reminder.nextDue > now ? reminder.nextDue : now.addingTimeInterval(30)
+        let firstAlert = firstAlert(for: reminder)
 
         var alarmScheduled = false
         if reminder.useAlarm, AlarmManager.shared.authorizationState == .authorized {
@@ -158,9 +186,8 @@ enum AlertScheduler {
 
         // Back-up notifications. With an alarm, they start one gap after it.
         let center = UNUserNotificationCenter.current()
-        let start = alarmScheduled ? firstAlert.addingTimeInterval(nag) : firstAlert
-        for index in 0..<notificationCount {
-            let fireDate = start.addingTimeInterval(nag * Double(index))
+        let dates = backupDates(for: reminder, alarmScheduled: alarmScheduled).prefix(notificationCount)
+        for (index, fireDate) in dates.enumerated() {
             let dueAtFire = activeReminders.filter { $0.nextDue <= fireDate }.count
             let content = UNMutableNotificationContent()
             content.title = reminder.title
@@ -176,9 +203,16 @@ enum AlertScheduler {
             let interval = max(fireDate.timeIntervalSinceNow, 1)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: interval, repeats: false)
             let request = UNNotificationRequest(identifier: "\(reminder.id.uuidString)-\(index)", content: content, trigger: trigger)
-            try? await center.add(request)
+            do {
+                try await center.add(request)
+            } catch {
+                schedulingFailed = true
+            }
         }
     }
+
+    /// Set when iOS refused an alarm or notification in the last rebuild (shown as a warning in the app).
+    static var schedulingFailed = false
 
     /// Schedules one alarm. Called again by the alarm's Stop button if the reminder still isn't done.
     @discardableResult
@@ -205,6 +239,7 @@ enum AlertScheduler {
             _ = try await AlarmManager.shared.schedule(id: id, configuration: configuration)
             return id
         } catch {
+            schedulingFailed = true
             return nil
         }
     }

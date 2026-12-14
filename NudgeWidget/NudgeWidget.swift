@@ -39,7 +39,7 @@ struct ReminderProvider: TimelineProvider {
         let now = Date()
         // A fresh entry at each upcoming due time, so the widget flips to "Due" on time.
         var dates = [now]
-        dates += loaded.active.map(\.nextDue).filter { $0 > now }.sorted().prefix(5)
+        dates += Array(Set(loaded.active.map(\.nextDue).filter { $0 > now })).sorted().prefix(5)
         let entries = dates.map {
             ReminderEntry(date: $0, reminders: loaded.active, hasPausedReminders: loaded.hasPaused)
         }
@@ -83,7 +83,7 @@ struct ReminderWidgetView: View {
                     Text("\(first.title) \(first.nextDue, style: .relative)")
                 }
             case .accessoryCircular:
-                Button(intent: MarkDoneIntent(reminderID: first.id.uuidString)) {
+                Button(intent: MarkDoneIntent(reminderID: first.id.uuidString, dueAt: first.nextDue.timeIntervalSince1970)) {
                     ZStack {
                         AccessoryWidgetBackground()
                         VStack(spacing: 0) {
@@ -99,17 +99,18 @@ struct ReminderWidgetView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!isDue(first))
+                .accessibilityLabel(isDue(first) ? "Mark \(first.title) done" : "\(first.title), next \(first.nextDue.formatted(date: .abbreviated, time: .shortened))")
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 1) {
                     Label(first.title, systemImage: first.symbol).font(.headline)
                     if isDue(first) {
-                        Button(intent: MarkDoneIntent(reminderID: first.id.uuidString)) {
+                        Button(intent: MarkDoneIntent(reminderID: first.id.uuidString, dueAt: first.nextDue.timeIntervalSince1970)) {
                             Text("Due now · tap Done")
                         }
                         .buttonStyle(.plain)
                     } else {
                         Text(first.nextDue.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
-                        if let site = first.suggestedSite { Text(site).font(.caption) }
+                        if let site = first.suggestedSite { Text(site).font(.caption).privacySensitive() }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -182,20 +183,26 @@ struct SmallReminderView: View {
                     .monospacedDigit()
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
+                if let site = reminder.suggestedSite {
+                    Text(site).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                }
                 Spacer(minLength: 0)
-                Button(intent: MarkDoneIntent(reminderID: reminder.id.uuidString)) {
+                Button(intent: MarkDoneIntent(reminderID: reminder.id.uuidString, dueAt: reminder.nextDue.timeIntervalSince1970)) {
                     Label("Done", systemImage: "checkmark")
                         .frame(maxWidth: .infinity)
                 }
                 .tint(.green)
             } else {
-                Text(reminder.nextDue.formatted(.dateTime.weekday(.wide)))
+                Text(reminder.nextDue.timeIntervalSinceNow < 6 * 86400
+                     ? reminder.nextDue.formatted(.dateTime.weekday(.wide))
+                     : reminder.nextDue.formatted(.dateTime.weekday(.abbreviated).day().month()))
                     .font(.title3.bold())
+                    .minimumScaleFactor(0.7)
                 Text(reminder.nextDue.formatted(date: .omitted, time: .shortened))
                     .font(.subheadline)
                 Spacer(minLength: 0)
                 if let site = reminder.suggestedSite {
-                    Text(site).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(site).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
                 }
                 if let warning = reminder.supplyWarning {
                     Text(warning).font(.caption2).foregroundStyle(.orange).lineLimit(2)
@@ -231,10 +238,11 @@ struct ReminderRow: View {
             }
             Spacer()
             if isDue {
-                Button(intent: MarkDoneIntent(reminderID: reminder.id.uuidString)) {
+                Button(intent: MarkDoneIntent(reminderID: reminder.id.uuidString, dueAt: reminder.nextDue.timeIntervalSince1970)) {
                     Image(systemName: "checkmark")
                 }
                 .tint(.green)
+                .accessibilityLabel("Mark \(reminder.title) done")
             }
         }
     }

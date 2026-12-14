@@ -29,25 +29,51 @@ enum SharedStorage {
         return query
     }
 
+    /// What reading the saved data found.
+    enum LoadResult {
+        case found(NudgeData)
+        /// Nothing saved yet (a fresh install).
+        case empty
+        /// Saved data exists but can't be read just now (iPhone not unlocked since restart) or is damaged.
+        /// Nothing may be saved over it, and alerts mustn't be rebuilt from it.
+        case unreadable
+    }
+
     static func load() -> NudgeData {
+        if case .found(let data) = loadChecked() { return data }
+        return NudgeData()
+    }
+
+    static func loadChecked() -> LoadResult {
         var query = baseQuery()
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecSuccess, let data = result as? Data,
-           let decoded = try? JSONDecoder().decode(NudgeData.self, from: data) {
-            return decoded
+        var keychain: NudgeData?
+        var keychainBroken = false
+        if status == errSecSuccess, let data = result as? Data {
+            if let decoded = try? JSONDecoder().decode(NudgeData.self, from: data) { keychain = decoded } else { keychainBroken = true }
+        } else if status != errSecItemNotFound {
+            keychainBroken = true
         }
-        if let data = try? Data(contentsOf: fallbackURL),
-           let decoded = try? JSONDecoder().decode(NudgeData.self, from: data) {
-            return decoded
+        let file = (try? Data(contentsOf: fallbackURL)).flatMap { try? JSONDecoder().decode(NudgeData.self, from: $0) }
+        // A save that couldn't reach the keychain went to the back-up file: whichever was saved later wins,
+        // so an older keychain copy can't bring back a dose already marked done.
+        switch (keychain, file) {
+        case let (k?, f?): return .found((f.savedAt ?? .distantPast) > (k.savedAt ?? .distantPast) ? f : k)
+        case let (k?, nil): return .found(k)
+        case let (nil, f?): return keychainBroken ? .unreadable : .found(f)
+        case (nil, nil): return keychainBroken ? .unreadable : .empty
         }
-        return NudgeData()
     }
 
-    static func save(_ value: NudgeData) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
+    /// Returns false if it couldn't be saved anywhere.
+    @discardableResult
+    static func save(_ value: NudgeData) -> Bool {
+        var value = value
+        value.savedAt = Date()
+        guard let data = try? JSONEncoder().encode(value) else { return false }
         let query = baseQuery()
         let attributes: [String: Any] = [
             kSecValueData as String: data,
@@ -59,9 +85,12 @@ enum SharedStorage {
             add.merge(attributes) { _, new in new }
             status = SecItemAdd(add as CFDictionary, nil)
         }
-        if status != errSecSuccess {
-            try? data.write(to: fallbackURL, options: .atomic)
+        if status == errSecSuccess {
+            // The keychain has the newest copy now; an older back-up file must not win later.
+            try? FileManager.default.removeItem(at: fallbackURL)
+            return true
         }
+        return (try? data.write(to: fallbackURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
     }
 }
 
@@ -71,9 +100,13 @@ final class ReminderStore: ObservableObject {
     static let shared = ReminderStore()
 
     @Published private(set) var data: NudgeData
+    /// The saved data couldn't be read (iPhone locked since restart, or damaged): nothing is saved over it
+    /// and alerts are left as they are until it can be read.
+    @Published private(set) var unreadable = false
 
     private init() {
-        data = SharedStorage.load()
+        data = NudgeData()
+        reload()
     }
 
     var reminders: [Reminder] {
@@ -86,7 +119,11 @@ final class ReminderStore: ObservableObject {
     var log: [LogEntry] { data.log.sorted { $0.doneDate > $1.doneDate } }
 
     func reload() {
-        data = SharedStorage.load()
+        switch SharedStorage.loadChecked() {
+        case .found(let loaded): data = loaded; unreadable = false
+        case .empty: data = NudgeData(); unreadable = false
+        case .unreadable: unreadable = true   // keep what's in memory
+        }
     }
 
     func reminder(_ id: UUID) -> Reminder? {
@@ -96,6 +133,11 @@ final class ReminderStore: ObservableObject {
     /// The reminder that most needs doing: the most overdue, else the next one coming up.
     var mostUrgent: Reminder? {
         reminders.first { !$0.isPaused }
+    }
+
+    /// Reminders due now (not paused), most overdue first.
+    var dueNow: [Reminder] {
+        reminders.filter(\.isDue)
     }
 
     func upsert(_ reminder: Reminder) {
@@ -122,52 +164,140 @@ final class ReminderStore: ObservableObject {
     }
 
     /// Marks a reminder as done. `restartFromNow` moves the rhythm so the next one is a full gap from now.
+    /// `chosenSite`: the spot was picked by the person (not just Nudge's suggestion).
+    /// `catchUp`: for an overdue dose done nearer the next one, count it as that next one (the missed dose is
+    /// skipped, so two doses never end up close together). Defaults to on; the Done sheet lets you choose.
     @discardableResult
-    func markDone(_ id: UUID, site: String? = nil, restartFromNow: Bool = false, at now: Date = Date()) -> Reminder? {
+    func markDone(_ id: UUID, site: String? = nil, restartFromNow: Bool = false, catchUp: Bool = true, at now: Date = Date()) -> Reminder? {
         reload()
-        guard var reminder = reminder(id) else { return nil }
+        guard !unreadable, var reminder = reminder(id) else { return nil }
+        let before = reminder
         let usedSite = site ?? reminder.suggestedSite
-        data.log.append(LogEntry(
-            reminderID: reminder.id,
-            title: reminder.title,
-            dueDate: reminder.nextDue,
-            doneDate: now,
-            site: usedSite,
-            doseNote: reminder.doseNote.isEmpty ? nil : reminder.doseNote
-        ))
-        if data.log.count > 1000 {
-            data.log.sort { $0.doneDate < $1.doneDate }
-            data.log.removeFirst(data.log.count - 1000)
+        var dueDate = reminder.nextDue
+        var skipped: Date?
+        if catchUp, !restartFromNow, let counted = reminder.catchUpOccurrence(doneAt: now) {
+            skipped = reminder.nextDue
+            dueDate = counted
+            reminder.nextDue = counted
         }
         if let usedSite { reminder.lastSite = usedSite }
         if reminder.trackSupply {
-            reminder.dosesLeft -= 1
-            if reminder.dosesLeft < 0 { reminder.dosesLeft = reminder.dosesPerPen - 1 }
+            // Never below empty, and never a new pen assumed: "Start a new pen" says when one is started.
+            reminder.dosesLeft = max(reminder.dosesLeft - 1, 0)
         }
         if restartFromNow, case .every(let hours) = reminder.schedule {
             reminder.nextDue = now.addingTimeInterval(hours * 3600)
         } else {
             reminder.nextDue = reminder.nextOccurrence(after: now)
         }
+        reminder.snoozedUntil = nil
+        reminder.snoozedFor = nil
+        data.log.append(LogEntry(
+            reminderID: reminder.id,
+            title: reminder.title,
+            dueDate: dueDate,
+            doneDate: now,
+            site: usedSite,
+            doseNote: reminder.doseNote.isEmpty ? nil : reminder.doseNote,
+            siteSuggestedOnly: usedSite != nil && site == nil ? true : nil,
+            skippedDue: skipped,
+            previousNextDue: before.nextDue,
+            previousLastSite: before.lastSite,
+            previousDosesLeft: before.trackSupply ? before.dosesLeft : nil,
+            resultingNextDue: reminder.nextDue
+        ))
+        if data.log.count > 1000 {
+            data.log.sort { $0.doneDate < $1.doneDate }
+            data.log.removeFirst(data.log.count - 1000)
+        }
         upsert(reminder)
         return reminder
     }
 
-    /// "Done" from a notification, the alarm screen or the widget. These only ever offer Done for a reminder
-    /// that is due, so if it isn't due any more (already done in the app, or from another banner), nothing is
-    /// logged: an old banner can never record a second dose or skip the next one. `dueAt` is the due time the
-    /// banner was for, when known.
+    /// "Done" from a notification, the alarm screen, the widget or Siri. These only ever count a dose that is
+    /// due, so if it isn't due any more (already done in the app, or from another banner), nothing is logged:
+    /// an old banner can never record a second dose or skip the next one. `dueAt` is the due time the
+    /// banner, alarm or widget was showing, when known: it must be exactly the occurrence due now.
     @discardableResult
     func markDoneIfDue(_ id: UUID, dueAt: Date? = nil, at now: Date = Date()) -> Reminder? {
         reload()
         guard let reminder = reminder(id), !reminder.isPaused else { return nil }
         if let dueAt {
-            // The banner or alarm is for exactly this occurrence (a clock a few seconds off doesn't matter).
-            guard abs(reminder.nextDue.timeIntervalSince(dueAt)) <= 60 else { return nil }
+            // Exactly this occurrence (saved times round-trip to well under a second), and it must be due.
+            guard abs(reminder.nextDue.timeIntervalSince(dueAt)) < 1, reminder.nextDue <= now.addingTimeInterval(5) else { return nil }
         } else {
-            guard reminder.nextDue <= now.addingTimeInterval(60) else { return nil }
+            guard reminder.nextDue <= now.addingTimeInterval(5) else { return nil }
         }
         return markDone(id, at: now)
+    }
+
+    /// The most recent Done for this reminder can be undone while nothing has changed since.
+    func canUndo(_ entry: LogEntry) -> Bool {
+        guard let resulting = entry.resultingNextDue, entry.previousNextDue != nil,
+              let reminder = reminder(entry.reminderID), reminder.nextDue == resulting else { return false }
+        let latest = data.log.filter { $0.reminderID == entry.reminderID }.max { $0.doneDate < $1.doneDate }
+        return latest?.id == entry.id
+    }
+
+    /// Puts the reminder back as it was before this Done (when it's due, spot, pen count) and removes the entry.
+    @discardableResult
+    func undo(_ entryID: UUID) -> Bool {
+        reload()
+        guard !unreadable, let entry = data.log.first(where: { $0.id == entryID }), canUndo(entry),
+              var reminder = reminder(entry.reminderID), let previous = entry.previousNextDue else { return false }
+        reminder.nextDue = previous
+        reminder.lastSite = entry.previousLastSite
+        if let doses = entry.previousDosesLeft { reminder.dosesLeft = doses }
+        data.log.removeAll { $0.id == entryID }
+        upsert(reminder)
+        return true
+    }
+
+    /// The alarm's Stop: alert again for this occurrence only after the repeat gap.
+    func snooze(_ id: UUID, until date: Date) {
+        reload()
+        guard !unreadable, var reminder = reminder(id), reminder.isDue else { return }
+        reminder.snoozedUntil = date
+        reminder.snoozedFor = reminder.nextDue
+        if let index = data.reminders.firstIndex(where: { $0.id == id }) { data.reminders[index] = reminder }
+        persist(reloadWidgets: false)
+    }
+
+    /// After a time-zone change (travel), reminders on set days move to that day and time where you are now.
+    /// One already overdue stays overdue; one done early isn't brought back.
+    func realignToTimeZone() {
+        let key = "NudgeLastTimeZone"
+        let current = TimeZone.current.identifier
+        let defaults = UserDefaults.standard
+        let previous = defaults.string(forKey: key)
+        defaults.set(current, forKey: key)
+        guard let previous, previous != current else { return }
+        reload()
+        guard !unreadable else { return }
+        let now = Date()
+        var changed = false
+        for index in data.reminders.indices {
+            var reminder = data.reminders[index]
+            guard case .weekdays = reminder.schedule, !reminder.isPaused, reminder.nextDue > now else { continue }
+            let from = max(now, dayAfterLastDose(for: reminder.id, now: now))
+            if let realigned = reminder.nextScheduledTime(after: from), realigned != reminder.nextDue {
+                reminder.nextDue = realigned
+                data.reminders[index] = reminder
+                changed = true
+            }
+        }
+        if changed { persist(reloadWidgets: true) }
+    }
+
+    /// For set days (one dose a day): the start of the day after the last logged dose's day, so changing the
+    /// days or time never brings back a day already done.
+    func dayAfterLastDose(for id: UUID, now: Date = Date()) -> Date {
+        guard let last = data.log.filter({ $0.reminderID == id }).map(\.dueDate).max() else { return .distantPast }
+        let calendar = Calendar.current
+        let lastDay = calendar.startOfDay(for: last)
+        // Only a dose for today or later counts (an old dose doesn't hold anything back).
+        guard lastDay >= calendar.startOfDay(for: now) else { return .distantPast }
+        return calendar.date(byAdding: .day, value: 1, to: lastDay) ?? .distantPast
     }
 
     func startNewPen(_ id: UUID) {
@@ -188,6 +318,8 @@ final class ReminderStore: ObservableObject {
     }
 
     private func persist(reloadWidgets: Bool) {
+        // Never save over data that couldn't be read (that would wipe it).
+        guard !unreadable else { return }
         SharedStorage.save(data)
         if reloadWidgets {
             WidgetCenter.shared.reloadTimelines(ofKind: "NextReminder")
@@ -201,5 +333,6 @@ final class ReminderStore: ObservableObject {
             || old.isPaused != new.isPaused
             || old.suggestedSite != new.suggestedSite
             || old.supplyWarning != new.supplyWarning
+            || old.sites != new.sites
     }
 }

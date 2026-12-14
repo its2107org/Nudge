@@ -35,7 +35,7 @@ struct ReminderQuery: EntityQuery {
 
 struct MarkNextDoneIntent: AppIntent {
     static var title: LocalizedStringResource = "Mark Done"
-    static var description = IntentDescription("Ticks off a reminder. If you don't say which, it ticks off the one that's due.")
+    static var description = IntentDescription("Ticks off a reminder that's due. If you don't say which, it ticks off the one that's due now.")
 
     @Parameter(title: "Reminder")
     var reminder: ReminderEntity?
@@ -44,22 +44,53 @@ struct MarkNextDoneIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = ReminderStore.shared
         store.reload()
-        let target: Reminder?
-        if let reminder {
-            target = store.reminder(reminder.id)
-        } else {
-            target = store.mostUrgent
+        if store.unreadable {
+            return .result(dialog: "Nudge can't read your reminders until you unlock your iPhone. Nothing was ticked off.")
         }
-        guard let target else {
+        guard !store.reminders.isEmpty else {
             return .result(dialog: "You don't have any reminders set up yet.")
         }
-        let updated = store.markDone(target.id)
+        let target: Reminder
+        if let reminder {
+            guard let named = store.reminder(reminder.id) else {
+                return .result(dialog: "I couldn't find that reminder. Nothing was ticked off.")
+            }
+            target = named
+        } else {
+            // Only ever one that's due now: Siri never ticks off a dose that isn't due yet.
+            let due = store.dueNow
+            guard let first = due.first else {
+                var message = "Nothing is due right now, so nothing was ticked off."
+                if let next = store.mostUrgent {
+                    message += " \(next.title) is next, \(next.nextDue.formatted(date: .abbreviated, time: .shortened))."
+                }
+                return .result(dialog: IntentDialog(stringLiteral: message))
+            }
+            if due.count > 1 {
+                let names = due.map(\.title).joined(separator: " and ")
+                return .result(dialog: IntentDialog(stringLiteral: "\(names) are both due. Say which one you've done, for example \"Mark \(first.title) done in Nudge\". Nothing was ticked off."))
+            }
+            target = first
+        }
+        if target.isPaused {
+            return .result(dialog: IntentDialog(stringLiteral: "\(target.title) is paused, so nothing was ticked off."))
+        }
+        guard target.isDue else {
+            return .result(dialog: IntentDialog(stringLiteral: "\(target.title) isn't due until \(target.nextDue.formatted(date: .abbreviated, time: .shortened)). To mark it done early, open Nudge. Nothing was ticked off."))
+        }
+        guard let updated = store.markDoneIfDue(target.id, dueAt: target.nextDue) else {
+            return .result(dialog: IntentDialog(stringLiteral: "\(target.title) wasn't ticked off: it may already have been done. Check Nudge."))
+        }
         await AlertScheduler.rescheduleAll()
         var message = "Done. \(target.title) is ticked off."
-        if let updated {
-            message += " Next one is \(updated.nextDue.formatted(.relative(presentation: .named)))."
-            if let warning = updated.supplyWarning { message += " \(warning)." }
+        if let entry = store.log.first(where: { $0.reminderID == target.id }) {
+            if let skipped = entry.skippedDue {
+                message += " The missed \(skipped.formatted(date: .abbreviated, time: .shortened)) dose was skipped, because the next one was nearly due."
+            }
+            if let site = entry.site { message += " Logged spot: \(site)." }
         }
+        message += " Next one is \(updated.nextDue.formatted(.relative(presentation: .named)))."
+        if let warning = updated.supplyWarning { message += " \(warning)." }
         return .result(dialog: IntentDialog(stringLiteral: message))
     }
 }

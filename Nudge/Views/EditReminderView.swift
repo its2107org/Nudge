@@ -47,6 +47,8 @@ struct EditReminderView: View {
                                                     in: RoundedRectangle(cornerRadius: 10))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel(symbol.replacingOccurrences(of: ".fill", with: "").replacingOccurrences(of: ".", with: " "))
+                                .accessibilityAddTraits(reminder.symbol == symbol ? .isSelected : [])
                             }
                         }
                     }
@@ -61,9 +63,16 @@ struct EditReminderView: View {
                     if scheduleKind == .every {
                         Stepper("Every \(everyDays) day\(everyDays == 1 ? "" : "s")", value: $everyDays, in: 0...60)
                         Stepper("and \(everyHours) hour\(everyHours == 1 ? "" : "s")", value: $everyHours, in: 0...23)
-                        DatePicker("Next one due", selection: $reminder.nextDue)
+                        DatePicker("Next one due", selection: $reminder.nextDue,
+                                   in: Date().addingTimeInterval(-7 * 86400)...Date().addingTimeInterval(366 * 86400))
+                        if everyDays == 0 && everyHours == 0 {
+                            Text("Choose how often: at least 1 hour.").font(.footnote).foregroundStyle(.red)
+                        }
                     } else {
                         WeekdayPicker(selection: $weekdays)
+                        if weekdays.isEmpty {
+                            Text("Choose at least one day.").font(.footnote).foregroundStyle(.red)
+                        }
                         DatePicker("Time", selection: $weekdayTime, displayedComponents: .hourAndMinute)
                     }
                 } header: {
@@ -94,7 +103,7 @@ struct EditReminderView: View {
                     Toggle("Count doses left in pen", isOn: $reminder.trackSupply)
                     if reminder.trackSupply {
                         Stepper("Doses per pen: \(reminder.dosesPerPen)", value: $reminder.dosesPerPen, in: 1...20)
-                        Stepper("Doses left now: \(reminder.dosesLeft)", value: $reminder.dosesLeft, in: 0...20)
+                        Stepper("Doses left now: \(reminder.dosesLeft)", value: $reminder.dosesLeft, in: 0...reminder.dosesPerPen)
                     }
                     TextField("Current dose, e.g. 5 mg (optional)", text: $reminder.doseNote)
                 } header: {
@@ -115,7 +124,9 @@ struct EditReminderView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
                         .bold()
-                        .disabled(reminder.title.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .disabled(reminder.title.trimmingCharacters(in: .whitespaces).isEmpty
+                                  || (scheduleKind == .every && everyDays == 0 && everyHours == 0)
+                                  || (scheduleKind == .weekdays && weekdays.isEmpty))
                 }
             }
             .confirmationDialog("Delete \(reminder.title)?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -126,6 +137,9 @@ struct EditReminderView: View {
                 }
             }
             .onAppear(perform: load)
+            .onChange(of: reminder.dosesPerPen) { _, perPen in
+                if reminder.dosesLeft > perPen { reminder.dosesLeft = perPen }
+            }
         }
     }
 
@@ -150,7 +164,9 @@ struct EditReminderView: View {
 
     private func save() {
         reminder.title = reminder.title.trimmingCharacters(in: .whitespaces)
-        let sites = sitesText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var seen = Set<String>()
+        let sites = sitesText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
         reminder.sites = sites.isEmpty ? Reminder.defaultSites : sites
         if reminder.dosesLeft > reminder.dosesPerPen { reminder.dosesLeft = reminder.dosesPerPen }
 
@@ -172,14 +188,18 @@ struct EditReminderView: View {
             if reminder.dosesLeft == opened?.dosesLeft { reminder.dosesLeft = saved.dosesLeft }
             if reminder.dosesLeft > reminder.dosesPerPen { reminder.dosesLeft = reminder.dosesPerPen }
         }
+        let now = Date()
+        let wasDue = saved.map { !$0.isPaused && $0.nextDue <= now } ?? false
         if case .weekdays = reminder.schedule, isNew || saved?.schedule != reminder.schedule {
-            // New or rescheduled: the next matching day from now, but never one already taken (a dose
-            // marked done early must not come back because the days changed).
-            let lastTaken = store.data.log.filter { $0.reminderID == reminder.id }.map(\.dueDate).max()
-            let from = max(Date(), lastTaken?.addingTimeInterval(1) ?? .distantPast)
-            var probe = reminder
-            probe.nextDue = from
-            reminder.nextDue = probe.nextOccurrence(after: from)
+            if wasDue, let saved {
+                // A dose that's due now stays due (changing the days or time doesn't quietly skip it).
+                reminder.nextDue = saved.nextDue
+            } else {
+                // New or rescheduled: the next matching day from now, but never a day already done (a dose
+                // marked done today or early for a later day must not come back because the time changed).
+                let from = max(now, store.dayAfterLastDose(for: reminder.id, now: now))
+                reminder.nextDue = reminder.nextScheduledTime(after: from) ?? reminder.nextDue
+            }
         } else if let saved, case .weekdays = reminder.schedule {
             // Same days and time: keep when it's due (the date picker only applies to "every few days").
             reminder.nextDue = saved.nextDue
@@ -187,6 +207,11 @@ struct EditReminderView: View {
             // "Next one due" wasn't touched: keep when it's due (an overdue dose stays overdue, one done
             // early stays done), even if it was marked done while this screen was open.
             reminder.nextDue = saved.nextDue
+        }
+        // Coming back from a pause: an old missed time isn't revived (it would ring straight away); it
+        // continues from the next one on its usual rhythm.
+        if let saved, saved.isPaused, !reminder.isPaused, reminder.nextDue <= now {
+            reminder.nextDue = reminder.nextOccurrence(after: now)
         }
         store.upsert(reminder)
         Task { await AlertScheduler.rescheduleAll() }
@@ -212,6 +237,8 @@ struct WeekdayPicker: View {
                         .background(isOn ? Color.orange : Color.gray.opacity(0.15), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Calendar.current.weekdaySymbols[day - 1])
+                .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }
     }

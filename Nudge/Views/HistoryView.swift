@@ -2,13 +2,16 @@ import SwiftUI
 
 struct HistoryView: View {
     @EnvironmentObject private var store: ReminderStore
+    @State private var deleting: LogEntry?
 
     private var shareText: String {
         var lines = ["Nudge history"]
         for entry in store.log {
             var line = "\(entry.doneDate.formatted(date: .abbreviated, time: .shortened)): \(entry.title)"
             if let dose = entry.doseNote { line += ", \(dose)" }
-            if let site = entry.site { line += ", \(site)" }
+            if let site = entry.site { line += ", \(site)\(entry.siteSuggestedOnly == true ? " (suggested)" : "")" }
+            line += " (due \(entry.dueDate.formatted(date: .abbreviated, time: .shortened)))"
+            if let skipped = entry.skippedDue { line += "; missed dose \(skipped.formatted(date: .abbreviated, time: .shortened)) skipped" }
             lines.append(line)
         }
         return lines.joined(separator: "\n")
@@ -32,7 +35,9 @@ struct HistoryView: View {
                         }
                         HStack(spacing: 12) {
                             if let dose = entry.doseNote { Label(dose, systemImage: "cross.vial") }
-                            if let site = entry.site { Label(site, systemImage: "figure.stand") }
+                            if let site = entry.site {
+                                Label(entry.siteSuggestedOnly == true ? "\(site) (suggested)" : site, systemImage: "figure.stand")
+                            }
                         }
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -41,13 +46,40 @@ struct HistoryView: View {
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
+                        if let skipped = entry.skippedDue {
+                            Text("Missed dose (\(skipped.formatted(date: .abbreviated, time: .shortened))) skipped: this one counted as the next")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
                     }
+                    .accessibilityElement(children: .combine)
                     .swipeActions {
-                        Button("Delete", role: .destructive) { store.deleteLog(entry.id) }
+                        Button("Delete", role: .destructive) { deleting = entry }
+                        if store.canUndo(entry) {
+                            Button("Undo") {
+                                if store.undo(entry.id) {
+                                    Task { await AlertScheduler.rescheduleAll() }
+                                }
+                            }
+                            .tint(.blue)
+                        }
                     }
                 }
             }
             .navigationTitle("History")
+            .confirmationDialog("Delete this entry?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible, presenting: deleting) { entry in
+                if store.canUndo(entry) {
+                    Button("Undo this Done (puts the reminder back)") {
+                        if store.undo(entry.id) { Task { await AlertScheduler.rescheduleAll() } }
+                    }
+                }
+                Button("Delete from history only", role: .destructive) { store.deleteLog(entry.id) }
+            } message: { entry in
+                Text(store.canUndo(entry)
+                     ? "Undo puts \(entry.title) back as it was before you tapped Done. Deleting only removes the record; the reminder stays moved on."
+                     : "This only removes the record. It doesn't change when \(entry.title) is next due.")
+            }
             .toolbar {
                 if !store.log.isEmpty {
                     ShareLink(item: shareText) { Image(systemName: "square.and.arrow.up") }

@@ -29,7 +29,8 @@ struct RemindersView: View {
         guard Date().timeIntervalSince(lastQuickDone) > 1 else { return }
         let late = Int(Date().timeIntervalSince(reminder.nextDue) / 60) > 60   // same test as the sheet
         let everyN: Bool = { if case .every = reminder.schedule { return true } else { return false } }()
-        if reminder.trackSites || (everyN && late) || !reminder.isDue {
+        let catchUp = reminder.catchUpOccurrence(doneAt: Date()) != nil
+        if reminder.trackSites || (everyN && late) || !reminder.isDue || catchUp {
             completing = reminder
         } else {
             // Only if it's still the same due dose (a double tap, or done from a banner a moment ago).
@@ -45,6 +46,14 @@ struct RemindersView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    if store.unreadable {
+                        Label("Nudge can't read your reminders until you unlock your iPhone. Your alerts are still set; nothing has been lost.",
+                              systemImage: "lock.fill")
+                            .font(.subheadline)
+                            .padding()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.yellow.opacity(0.25), in: RoundedRectangle(cornerRadius: 16))
+                    }
                     PermissionBanner()
                     if store.reminders.isEmpty {
                         EmptyStateView(
@@ -143,7 +152,7 @@ struct ReminderCard: View {
             if reminder.isPaused {
                 Label("Paused", systemImage: "pause.circle").foregroundStyle(.secondary)
             } else if reminder.isDue {
-                Label("Due now (since \(reminder.nextDue.formatted(date: .omitted, time: .shortened)))", systemImage: "exclamationmark.circle.fill")
+                Label("Due now (since \(Calendar.current.isDateInToday(reminder.nextDue) ? reminder.nextDue.formatted(date: .omitted, time: .shortened) : reminder.nextDue.formatted(.dateTime.weekday(.wide).day().month().hour().minute())))", systemImage: "exclamationmark.circle.fill")
                     .font(.headline)
                     .foregroundStyle(.red)
             } else {
@@ -194,6 +203,10 @@ struct DoneSheet: View {
     let reminder: Reminder
     @State private var site: String = ""
     @State private var restartFromNow = false
+    /// For a missed dose with the next one nearly due: count this as that next one (skipping the missed one).
+    @State private var countAsNext = true
+
+    private var catchUp: Date? { reminder.catchUpOccurrence(doneAt: Date()) }
 
     private var minutesLate: Int {
         Int(Date().timeIntervalSince(reminder.nextDue) / 60)
@@ -216,7 +229,16 @@ struct DoneSheet: View {
                         .labelsHidden()
                     }
                 }
-                if isEveryN && minutesLate > 60 {
+                if let next = catchUp {
+                    Section {
+                        Toggle("Count this as the \(next.formatted(date: .omitted, time: .shortened)) dose", isOn: $countAsNext)
+                    } footer: {
+                        Text(countAsNext
+                             ? "The \(reminder.nextDue.formatted(.dateTime.weekday(.wide).hour().minute())) dose was missed and the next one is nearly due, so this counts as the next one and the missed one is skipped. You won't be reminded again at \(next.formatted(date: .omitted, time: .shortened))."
+                             : "This is logged as the missed \(reminder.nextDue.formatted(.dateTime.weekday(.wide).hour().minute())) dose, and you'll still be reminded at \(next.formatted(date: .omitted, time: .shortened)), soon after this one.")
+                    }
+                }
+                if isEveryN && minutesLate > 60 && !(catchUp != nil && countAsNext) {
                     Section {
                         Toggle("Count the next gap from now", isOn: $restartFromNow)
                     } footer: {
@@ -239,7 +261,9 @@ struct DoneSheet: View {
                         // If it was already marked done elsewhere while this sheet was open, don't log it twice.
                         store.reload()
                         if store.reminder(reminder.id)?.nextDue == reminder.nextDue {
-                            store.markDone(reminder.id, site: reminder.trackSites ? site : nil, restartFromNow: restartFromNow)
+                            store.markDone(reminder.id, site: reminder.trackSites ? site : nil,
+                                           restartFromNow: restartFromNow && !(catchUp != nil && countAsNext),
+                                           catchUp: countAsNext)
                         }
                         Task { await AlertScheduler.rescheduleAll() }
                         dismiss()
@@ -254,16 +278,17 @@ struct DoneSheet: View {
 
 struct PermissionBanner: View {
     @State private var alarmsAllowed = true
+    @State private var alarmsUndecided = false
     @State private var notificationsAllowed = true
     @State private var notificationWarnings: [String] = []
     @Environment(\.scenePhase) private var scenePhase
 
     private var hasIssue: Bool {
-        !alarmsAllowed || !notificationsAllowed || !notificationWarnings.isEmpty
+        !alarmsAllowed || alarmsUndecided || !notificationsAllowed || !notificationWarnings.isEmpty
     }
 
     private var headline: String {
-        (!alarmsAllowed || !notificationsAllowed)
+        (!alarmsAllowed || alarmsUndecided || !notificationsAllowed)
             ? "Nudge can't ring properly yet"
             : "Check Nudge notification settings"
     }
@@ -282,12 +307,26 @@ struct PermissionBanner: View {
                         Text(warning)
                             .font(.subheadline)
                     }
-                    Button("Open Settings") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
+                    if alarmsUndecided {
+                        Text("Nudge hasn't been allowed to ring like an alarm yet.")
+                            .font(.subheadline)
+                        Button("Allow alarms") {
+                            Task {
+                                _ = try? await AlarmManager.shared.requestAuthorization()
+                                await refresh()
+                                await AlertScheduler.rescheduleAll()
+                            }
                         }
+                        .buttonStyle(.borderedProminent)
                     }
-                    .buttonStyle(.borderedProminent)
+                    if !alarmsAllowed || !notificationsAllowed || !notificationWarnings.isEmpty {
+                        Button("Open Settings") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -310,6 +349,7 @@ struct PermissionBanner: View {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         notificationsAllowed = settings.authorizationStatus == .authorized
         alarmsAllowed = AlarmManager.shared.authorizationState != .denied
+        alarmsUndecided = AlarmManager.shared.authorizationState == .notDetermined
 
         var warnings: [String] = []
         if notificationsAllowed {
@@ -325,6 +365,12 @@ struct PermissionBanner: View {
             if settings.timeSensitiveSetting == .disabled {
                 warnings.append("Time Sensitive is off, so a Focus can hide reminders. In Settings, turn on Time Sensitive Notifications.")
             }
+            if settings.lockScreenSetting == .disabled {
+                warnings.append("Nudge's alerts are hidden on the Lock Screen. In Settings, turn on Lock Screen.")
+            }
+        }
+        if AlertScheduler.schedulingFailed {
+            warnings.append("iOS didn't accept some of Nudge's alerts. Open Nudge again in a moment; if this stays, restart your iPhone.")
         }
         notificationWarnings = warnings
     }

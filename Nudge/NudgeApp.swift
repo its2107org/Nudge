@@ -20,8 +20,13 @@ struct NudgeApp: App {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 store.reload()
+                store.realignToTimeZone()
                 Task { await AlertScheduler.rescheduleAll() }
             }
+        }
+        // Siri learns new or renamed reminders straight away.
+        .onChange(of: store.data.reminders.map(\.title)) { _, _ in
+            NudgeShortcuts.updateAppShortcutParameters()
         }
     }
 }
@@ -29,14 +34,20 @@ struct NudgeApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        Task { @MainActor in AlertScheduler.registerCategories() }
+        MainActor.assumeIsolated { AlertScheduler.registerCategories() }
+        NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                ReminderStore.shared.realignToTimeZone()
+                await AlertScheduler.rescheduleAll()
+            }
+        }
         NudgeShortcuts.updateAppShortcutParameters()
         return true
     }
 
     // Show reminders even while the app is open.
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        [.banner, .sound, .list, .badge]
     }
 
     // "Done" pressed on a notification.
