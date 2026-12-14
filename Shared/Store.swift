@@ -175,14 +175,28 @@ final class ReminderStore: ObservableObject {
     /// `catchUp`: for an overdue dose done nearer the next one, count it as that next one (the missed dose is
     /// skipped, so two doses never end up close together). Defaults to on; the Done sheet lets you choose.
     @discardableResult
-    func markDone(_ id: UUID, site: String? = nil, restartFromNow: Bool = false, catchUp: Bool = true, at now: Date = Date()) -> Reminder? {
+    /// `countAs`: the upcoming dose the Done sheet offered to count this as (checked again here: it must still
+    /// be later than the missed one and no later than the next one now).
+    func markDone(_ id: UUID, site: String? = nil, restartFromNow: Bool = false, catchUp: Bool = true,
+                  countAs: Date? = nil, at now: Date = Date()) -> Reminder? {
+        realignToTimeZone()
         reload()
         guard !unreadable, var reminder = reminder(id) else { return nil }
         let before = reminder
         let usedSite = site ?? reminder.suggestedSite
         var dueDate = reminder.nextDue
         var skipped: Date?
-        if catchUp, !restartFromNow, let counted = reminder.catchUpOccurrence(doneAt: now) {
+        var counted: Date?
+        if !restartFromNow {
+            if let countAs {
+                if reminder.nextDue <= now, countAs > reminder.nextDue, countAs <= reminder.nextOccurrence(after: now) {
+                    counted = countAs
+                }
+            } else if catchUp {
+                counted = reminder.catchUpOccurrence(doneAt: now)
+            }
+        }
+        if let counted {
             skipped = reminder.nextDue
             dueDate = counted
             reminder.nextDue = counted
@@ -230,6 +244,7 @@ final class ReminderStore: ObservableObject {
     /// banner, alarm or widget was showing, when known: it must be exactly the occurrence due now.
     @discardableResult
     func markDoneIfDue(_ id: UUID, dueAt: Date? = nil, at now: Date = Date()) -> Reminder? {
+        realignToTimeZone()
         reload()
         guard let reminder = reminder(id), !reminder.isPaused else { return nil }
         if let dueAt {
@@ -280,23 +295,22 @@ final class ReminderStore: ObservableObject {
     /// you are now (8 AM stays 8 AM local). If that time has already passed here, the dose is due now rather
     /// than quietly skipped.
     func realignToTimeZone() {
-        let key = "NudgeLastTimeZone"
-        let defaults = UserDefaults.standard
+        reload()
+        guard !unreadable else { return }
+        // The time zone the due times were worked out in is kept with the reminders themselves, so the app,
+        // the widget and Siri all agree on it.
         let current = TimeZone.current
-        guard let previousID = defaults.string(forKey: key) else {
-            defaults.set(current.identifier, forKey: key)
+        guard let previousID = data.timeZone else {
+            data.timeZone = current.identifier
+            if !data.reminders.isEmpty { persist(reloadWidgets: false) }
             return
         }
         guard previousID != current.identifier, let previous = TimeZone(identifier: previousID) else { return }
-        reload()
-        // Try again once the reminders can be read (the marker is only moved after it's done).
-        guard !unreadable else { return }
         let now = Date()
         var oldCalendar = Calendar.current
         oldCalendar.timeZone = previous
         var newCalendar = Calendar.current
         newCalendar.timeZone = current
-        var changed = false
         for index in data.reminders.indices {
             var reminder = data.reminders[index]
             guard case .weekdays(_, let hour, let minute) = reminder.schedule, !reminder.isPaused,
@@ -306,16 +320,13 @@ final class ReminderStore: ObservableObject {
             parts.hour = hour
             parts.minute = minute
             parts.second = 0
-            if let realigned = newCalendar.date(from: parts), realigned != reminder.nextDue {
+            if let realigned = newCalendar.date(from: parts) {
                 reminder.nextDue = realigned
                 data.reminders[index] = reminder
-                changed = true
             }
         }
-        if changed {
-            guard persist(reloadWidgets: true) else { return }
-        }
-        defaults.set(current.identifier, forKey: key)
+        data.timeZone = current.identifier
+        persist(reloadWidgets: true)
     }
 
     /// For set days (one dose a day): the start of the day after the last logged dose's day, so changing the

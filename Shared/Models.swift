@@ -242,17 +242,21 @@ struct NudgeData: Codable {
     var log: [LogEntry] = []
     /// When this copy was saved: the newer of the keychain and the back-up file wins.
     var savedAt: Date?
+    /// The time zone the set-day due times were worked out in.
+    var timeZone: String?
 
     init(reminders: [Reminder] = [], log: [LogEntry] = [], savedAt: Date? = nil) {
         self.reminders = reminders; self.log = log; self.savedAt = savedAt
     }
 
-    private enum CodingKeys: String, CodingKey { case reminders, log, savedAt }
+    private enum CodingKeys: String, CodingKey { case reminders, log, savedAt, timeZone }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        reminders = try c.decodeIfPresent([Reminder].self, forKey: .reminders) ?? []
-        log = try c.decodeIfPresent([LogEntry].self, forKey: .log) ?? []
+        // Every save has had both lists: without them it's not a real save (never read as "no reminders").
+        reminders = try c.decode([Reminder].self, forKey: .reminders)
+        log = try c.decode([LogEntry].self, forKey: .log)
         savedAt = try c.decodeIfPresent(Date.self, forKey: .savedAt)
+        timeZone = try c.decodeIfPresent(String.self, forKey: .timeZone)
     }
 }

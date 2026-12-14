@@ -24,6 +24,7 @@ struct RemindersView: View {
     /// After a quick Done the cards re-sort, so a second tap a moment later could land on a different
     /// reminder. Taps on Done are ignored for a second after one.
     @State private var lastQuickDone = Date.distantPast
+    @State private var quickNotSaved = false
 
     private func done(_ reminder: Reminder) {
         guard Date().timeIntervalSince(lastQuickDone) > 1 else { return }
@@ -34,7 +35,11 @@ struct RemindersView: View {
             completing = reminder
         } else {
             // Only if it's still the same due dose (a double tap, or done from a banner a moment ago).
-            guard store.markDoneIfDue(reminder.id, dueAt: reminder.nextDue) != nil else { return }
+            guard store.markDoneIfDue(reminder.id, dueAt: reminder.nextDue) != nil else {
+                // Still due but not saved: say so (if it was already done elsewhere, nothing to say).
+                if store.reminder(reminder.id)?.nextDue == reminder.nextDue { quickNotSaved = true }
+                return
+            }
             lastQuickDone = Date()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             Task { await AlertScheduler.rescheduleAll() }
@@ -88,6 +93,11 @@ struct RemindersView: View {
                 EditReminderView(reminder: Reminder(title: "", schedule: .weekdays(days: [2], hour: 9, minute: 0),
                                                     nextDue: Date().addingTimeInterval(3600)),
                                  isNew: true)
+            }
+            .alert("Not recorded", isPresented: $quickNotSaved) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Nudge couldn't save this just now, so it isn't marked done. Try again in a moment.")
             }
             .sheet(item: $completing) { reminder in
                 DoneSheet(reminder: reminder)
@@ -206,6 +216,7 @@ struct DoneSheet: View {
     @State private var restartFromNow = false
     /// For a missed dose with the next one nearly due: count this as that next one (skipping the missed one).
     @State private var countAsNext = true
+    @State private var notSaved = false
 
     /// Worked out once, when the sheet opens: the choice shown is the choice made, even if the clock moves
     /// on while it's open.
@@ -269,9 +280,15 @@ struct DoneSheet: View {
                         // If it was already marked done elsewhere while this sheet was open, don't log it twice.
                         store.reload()
                         if store.reminder(reminder.id)?.nextDue == reminder.nextDue {
-                            store.markDone(reminder.id, site: reminder.trackSites ? site : nil,
-                                           restartFromNow: restartFromNow && !(catchUp != nil && countAsNext),
-                                           catchUp: catchUp != nil && countAsNext)
+                            let counting = countAsNext ? catchUp : nil
+                            let saved = store.markDone(reminder.id, site: reminder.trackSites ? site : nil,
+                                                       restartFromNow: restartFromNow && counting == nil,
+                                                       catchUp: false, countAs: counting)
+                            guard saved != nil else {
+                                // Not recorded: say so, and stay here (so it isn't taken for done).
+                                notSaved = true
+                                return
+                            }
                         }
                         Task { await AlertScheduler.rescheduleAll() }
                         dismiss()
@@ -280,6 +297,11 @@ struct DoneSheet: View {
                 }
             }
             .onAppear { site = reminder.suggestedSite ?? reminder.sites.first ?? "" }
+            .alert("Not recorded", isPresented: $notSaved) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Nudge couldn't save this just now, so it isn't marked done. Try Done again in a moment; if it keeps happening, restart your iPhone.")
+            }
         }
     }
 }
