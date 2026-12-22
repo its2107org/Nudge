@@ -65,5 +65,24 @@ days.schedule = .weekdays(days: [2, 5], hour: 9, minute: 0)
 days.nextDue = date(2027, 3, 11, 9)
 check("Mon and Thu 9am across March", days.nextOccurrence(after: date(2027, 3, 11, 9, 5)) == date(2027, 3, 15, 9))
 
+// Changing the time of a daily reminder never brings back a day already done.
+func dose(due: Date, done: Date) -> LogEntry { LogEntry(reminderID: ordinary.id, title: "", dueDate: due, doneDate: done) }
+let tuesday = date(2027, 1, 12, 8, 10)
+check("Monday's taken late on Tuesday uses up Tuesday",
+      [dose(due: date(2027, 1, 11, 8), done: date(2027, 1, 12, 8, 5))]
+        .firstFreeDay(nextDue: date(2027, 1, 13, 8), now: tuesday) == date(2027, 1, 13))
+check("taken just after midnight leaves Tuesday's",
+      [dose(due: date(2027, 1, 11, 23), done: date(2027, 1, 12, 0, 30))]
+        .firstFreeDay(nextDue: date(2027, 1, 12, 23), now: tuesday) == .distantPast)
+check("Tuesday's own dose uses up Tuesday",
+      [dose(due: date(2027, 1, 12, 8), done: date(2027, 1, 12, 8, 5))]
+        .firstFreeDay(nextDue: date(2027, 1, 13, 8), now: tuesday) == date(2027, 1, 13))
+check("Wednesday's done early uses up Wednesday",
+      [dose(due: date(2027, 1, 13, 8), done: date(2027, 1, 12, 8, 5))]
+        .firstFreeDay(nextDue: date(2027, 1, 14, 8), now: tuesday) == date(2027, 1, 14))
+check("yesterday's dose holds nothing back",
+      [dose(due: date(2027, 1, 11, 8), done: date(2027, 1, 11, 8, 5))]
+        .firstFreeDay(nextDue: date(2027, 1, 13, 8), now: tuesday) == .distantPast)
+
 print(failures == 0 ? "All reminder-time checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

@@ -255,6 +255,26 @@ struct LogEntry: Codable, Identifiable, Hashable {
     var resultingLastSite: String?
 }
 
+extension Array where Element == LogEntry {
+    /// For one reminder's log, on set days: the start of the first day no dose has been taken for, or the distant
+    /// past if nothing is in the way. `nextDue` is when the reminder is due as it stands.
+    func firstFreeDay(nextDue: Date?, now: Date) -> Date {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? .distantPast
+        // A dose for today or later (an old dose doesn't hold anything back).
+        if let lastDay = map({ calendar.startOfDay(for: $0.dueDate) }).max(), lastDay >= today {
+            return calendar.date(byAdding: .day, value: 1, to: lastDay) ?? .distantPast
+        }
+        // An earlier day's dose taken late, today, with nothing more due today: today is done too. (One taken
+        // just after midnight, with today's still to come, doesn't use up today.)
+        if let nextDue, nextDue >= tomorrow, contains(where: { calendar.startOfDay(for: $0.doneDate) == today }) {
+            return tomorrow
+        }
+        return .distantPast
+    }
+}
+
 struct NudgeData: Codable {
     var reminders: [Reminder] = []
     var log: [LogEntry] = []
