@@ -33,6 +33,16 @@ struct ReminderQuery: EntityQuery {
 
 // MARK: - Siri and Shortcuts
 
+extension ReminderStore {
+    /// Reads the reminders afresh and, after travelling, puts their times right (and the alerts with them).
+    func refreshAfterTravel() async {
+        reload()
+        let before = data.reminders.map(\.nextDue)
+        realignToTimeZone()
+        if data.reminders.map(\.nextDue) != before { await AlertScheduler.rescheduleAll() }
+    }
+}
+
 struct MarkNextDoneIntent: AppIntent {
     static var title: LocalizedStringResource = "Mark Done"
     static var description = IntentDescription("Ticks off a reminder that's due. If you don't say which, it ticks off the one that's due now.")
@@ -43,8 +53,7 @@ struct MarkNextDoneIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = ReminderStore.shared
-        // (Reads the reminders afresh, and puts their times right after travelling.)
-        store.realignToTimeZone()
+        await store.refreshAfterTravel()
         if store.unreadable {
             return .result(dialog: "Nudge can't read your reminders until you unlock your iPhone. Nothing was ticked off.")
         }
@@ -105,8 +114,7 @@ struct NextReminderIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = ReminderStore.shared
-        // (Reads the reminders afresh, and puts their times right after travelling.)
-        store.realignToTimeZone()
+        await store.refreshAfterTravel()
         if store.unreadable {
             return .result(dialog: "Nudge can't read your reminders until you unlock your iPhone.")
         }
