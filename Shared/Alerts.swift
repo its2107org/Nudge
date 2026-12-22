@@ -131,8 +131,8 @@ enum AlertScheduler {
         return first
     }
 
-    /// The back-up notification times for a reminder: every repeat gap for the first dozen, then hourly, so a
-    /// dose that's missed for hours still gets reminders (not just for the first hour or so).
+    /// The back-up notification times for a reminder: close together at first, then further apart
+    /// (see `Reminder.backupGap`), so a dose that's missed for days still gets reminders.
     static func backupDates(for reminder: Reminder, alarmScheduled: Bool, now: Date = Date()) -> [Date] {
         let nag = TimeInterval(max(reminder.nagMinutes, 1) * 60)
         let first = firstAlert(for: reminder, now: now)
@@ -140,7 +140,7 @@ enum AlertScheduler {
         var dates: [Date] = []
         for index in 0..<maxPendingNotifications {
             dates.append(date)
-            date = date.addingTimeInterval(index < 11 ? nag : max(nag, 3600))
+            date = date.addingTimeInterval(reminder.backupGap(after: index))
         }
         return dates
     }

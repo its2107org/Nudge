@@ -101,5 +101,8 @@ check("last night's taken at 8:05am, moved to 6pm: tonight",
 check("a day late on Mon Wed Fri, Tuesday 9am added: tomorrow",
       next(due: jan(11, 8), done: tue805, from: (monWedFri, 8), now: tue810, hour: 9) == jan(13, 9))
 
+let backupSpan = (0..<59).reduce(0) { $0 + ordinary.backupGap(after: $1) }
+check("back-up alerts last past the next twice-weekly dose", backupSpan > 84 * 3600, "\(backupSpan / 3600) hours")
+
 print(failures == 0 ? "All reminder-time checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

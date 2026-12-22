@@ -148,6 +148,7 @@ final class ReminderStore: ObservableObject {
 
     @discardableResult
     func upsert(_ reminder: Reminder) -> Bool {
+        guard !unreadable else { return false }
         let shouldReloadWidgets: Bool
         if let index = data.reminders.firstIndex(where: { $0.id == reminder.id }) {
             shouldReloadWidgets = Self.widgetStateChanged(from: data.reminders[index], to: reminder)
@@ -159,15 +160,23 @@ final class ReminderStore: ObservableObject {
         return persist(reloadWidgets: shouldReloadWidgets)
     }
 
-    func delete(_ id: UUID) {
+    /// Returns false if it couldn't be saved (then nothing is deleted).
+    @discardableResult
+    func delete(_ id: UUID) -> Bool {
+        reload()
+        guard !unreadable else { return false }
         let countBefore = data.reminders.count
         data.reminders.removeAll { $0.id == id }
-        persist(reloadWidgets: data.reminders.count != countBefore)
+        return persist(reloadWidgets: data.reminders.count != countBefore)
     }
 
-    func deleteLog(_ id: UUID) {
+    /// Returns false if it couldn't be saved (then nothing is deleted).
+    @discardableResult
+    func deleteLog(_ id: UUID) -> Bool {
+        reload()
+        guard !unreadable else { return false }
         data.log.removeAll { $0.id == id }
-        persist(reloadWidgets: false)
+        return persist(reloadWidgets: false)
     }
 
     /// Marks a reminder as done. `restartFromNow` moves the rhythm so the next one is a full gap from now.
@@ -346,16 +355,18 @@ final class ReminderStore: ObservableObject {
         data.log.filter { $0.reminderID == id }.firstFreeTime(now: now)
     }
 
-    func startNewPen(_ id: UUID) {
+    /// Returns false if it couldn't be saved.
+    @discardableResult
+    func startNewPen(_ id: UUID) -> Bool {
         reload()
-        guard var reminder = reminder(id) else { return }
+        guard var reminder = reminder(id) else { return false }
         reminder.dosesLeft = reminder.dosesPerPen
-        upsert(reminder)
+        return upsert(reminder)
     }
 
     func setAlarmIDs(_ ids: [UUID], for id: UUID) {
         reload()
-        guard var reminder = reminder(id) else { return }
+        guard !unreadable, var reminder = reminder(id) else { return }
         reminder.alarmIDs = ids
         if let index = data.reminders.firstIndex(where: { $0.id == id }) {
             data.reminders[index] = reminder

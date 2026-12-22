@@ -14,6 +14,7 @@ struct EditReminderView: View {
     @State private var weekdayTime = Date()
     @State private var sitesText = ""
     @State private var confirmDelete = false
+    @State private var notSaved = false
     /// The reminder as it was when this screen opened, to tell what was edited here.
     @State private var opened: Reminder?
 
@@ -131,10 +132,18 @@ struct EditReminderView: View {
             }
             .confirmationDialog("Delete \(reminder.title)?", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) {
-                    store.delete(reminder.id)
+                    guard store.delete(reminder.id) else {
+                        notSaved = true
+                        return
+                    }
                     Task { await AlertScheduler.rescheduleAll() }
                     dismiss()
                 }
+            }
+            .alert("Not saved", isPresented: $notSaved) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Nudge couldn't save this just now, so nothing has changed. Try again in a moment.")
             }
             .onAppear(perform: load)
             .onChange(of: reminder.dosesPerPen) { _, perPen in
@@ -214,7 +223,10 @@ struct EditReminderView: View {
         if let saved, saved.isPaused, !reminder.isPaused, reminder.nextDue <= now {
             reminder.nextDue = reminder.nextOccurrence(after: now)
         }
-        store.upsert(reminder)
+        guard store.upsert(reminder) else {
+            notSaved = true
+            return
+        }
         Task { await AlertScheduler.rescheduleAll() }
         dismiss()
     }

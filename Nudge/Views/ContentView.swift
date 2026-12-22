@@ -140,6 +140,7 @@ struct ReminderCard: View {
     let reminder: Reminder
     var onDone: () -> Void
     var onEdit: () -> Void
+    @State private var notSaved = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -187,7 +188,7 @@ struct ReminderCard: View {
                     Text(warning).font(.subheadline.bold()).foregroundStyle(.orange)
                 }
                 if reminder.dosesLeft <= 0 {
-                    Button("Start a new pen") { store.startNewPen(reminder.id) }
+                    Button("Start a new pen") { if !store.startNewPen(reminder.id) { notSaved = true } }
                         .font(.subheadline.bold())
                         .buttonStyle(.bordered)
                 }
@@ -205,6 +206,11 @@ struct ReminderCard: View {
         }
         .padding()
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20))
+        .alert("Not saved", isPresented: $notSaved) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Nudge couldn't save the new pen just now, so nothing has changed. Try again in a moment.")
+        }
     }
 }
 

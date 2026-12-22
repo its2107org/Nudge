@@ -3,6 +3,15 @@ import SwiftUI
 struct HistoryView: View {
     @EnvironmentObject private var store: ReminderStore
     @State private var deleting: LogEntry?
+    @State private var notSaved = false
+
+    private func undo(_ entry: LogEntry) {
+        if store.undo(entry.id) {
+            Task { await AlertScheduler.rescheduleAll() }
+        } else {
+            notSaved = true
+        }
+    }
 
     private var shareText: String {
         var lines = ["Nudge history"]
@@ -57,9 +66,7 @@ struct HistoryView: View {
                         Button("Delete", role: .destructive) { deleting = entry }
                         if store.canUndo(entry) {
                             Button("Undo") {
-                                if store.undo(entry.id) {
-                                    Task { await AlertScheduler.rescheduleAll() }
-                                }
+                                undo(entry)
                             }
                             .tint(.blue)
                         }
@@ -70,15 +77,20 @@ struct HistoryView: View {
             .confirmationDialog("Delete this entry?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible, presenting: deleting) { entry in
                 if store.canUndo(entry) {
-                    Button("Undo this Done (puts the reminder back)") {
-                        if store.undo(entry.id) { Task { await AlertScheduler.rescheduleAll() } }
-                    }
+                    Button("Undo this Done (puts the reminder back)") { undo(entry) }
                 }
-                Button("Delete from history only", role: .destructive) { store.deleteLog(entry.id) }
+                Button("Delete from history only", role: .destructive) {
+                    if !store.deleteLog(entry.id) { notSaved = true }
+                }
             } message: { entry in
                 Text(store.canUndo(entry)
                      ? "Undo puts \(entry.title) back as it was before you tapped Done. Deleting only removes the record; the reminder stays moved on."
                      : "This only removes the record. It doesn't change when \(entry.title) is next due.")
+            }
+            .alert("Not saved", isPresented: $notSaved) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Nudge couldn't do that just now, so nothing has changed. Try again in a moment.")
             }
             .toolbar {
                 if !store.log.isEmpty {
