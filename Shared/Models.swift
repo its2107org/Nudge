@@ -256,22 +256,27 @@ struct LogEntry: Codable, Identifiable, Hashable {
 }
 
 extension Array where Element == LogEntry {
-    /// For one reminder's log, on set days: the start of the first day no dose has been taken for, or the distant
-    /// past if nothing is in the way. `nextDue` is when the reminder is due as it stands.
-    func firstFreeDay(nextDue: Date?, now: Date) -> Date {
+    /// For one reminder's log, on set days: the earliest a changed reminder may come round, so a new time or new
+    /// days never bring back a day already done, or a dose soon after the last one. The distant past if nothing
+    /// is in the way. `nextDue` is when the reminder is due as it stands.
+    func firstFreeTime(nextDue: Date?, now: Date) -> Date {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? .distantPast
-        // A dose for today or later (an old dose doesn't hold anything back).
+        // Never within six hours of the last one taken.
+        let spaced = map(\.doneDate).max()?.addingTimeInterval(6 * 3600) ?? .distantPast
+        // A dose for today or later uses up its day (an old dose doesn't hold anything back).
         if let lastDay = map({ calendar.startOfDay(for: $0.dueDate) }).max(), lastDay >= today {
-            return calendar.date(byAdding: .day, value: 1, to: lastDay) ?? .distantPast
+            return Swift.max(spaced, calendar.date(byAdding: .day, value: 1, to: lastDay) ?? .distantPast)
         }
-        // An earlier day's dose taken late, today, with nothing more due today: today is done too. (One taken
-        // just after midnight, with today's still to come, doesn't use up today.)
-        if let nextDue, nextDue >= tomorrow, contains(where: { calendar.startOfDay(for: $0.doneDate) == today }) {
-            return tomorrow
+        // An earlier dose taken today, half a day or more late, with nothing more due today: today is done too.
+        // (One taken a little late, just after midnight, doesn't use up today.)
+        if let nextDue, nextDue >= tomorrow, contains(where: {
+            calendar.startOfDay(for: $0.doneDate) == today && $0.doneDate.timeIntervalSince($0.dueDate) >= 12 * 3600
+        }) {
+            return Swift.max(spaced, tomorrow)
         }
-        return .distantPast
+        return spaced > now ? spaced : .distantPast
     }
 }
 

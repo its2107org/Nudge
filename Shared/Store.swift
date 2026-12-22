@@ -339,10 +339,10 @@ final class ReminderStore: ObservableObject {
         return persist(reloadWidgets: true)
     }
 
-    /// For set days (one dose a day): the first day that's still free, so changing the days or time never brings
-    /// back a day already done.
-    func dayAfterLastDose(for id: UUID, now: Date = Date()) -> Date {
-        data.log.filter { $0.reminderID == id }.firstFreeDay(nextDue: reminder(id)?.nextDue, now: now)
+    /// For set days (one dose a day): the earliest a changed reminder may come round, so changing the days or time
+    /// never brings back a day already done.
+    func firstFreeTime(for id: UUID, now: Date = Date()) -> Date {
+        data.log.filter { $0.reminderID == id }.firstFreeTime(nextDue: reminder(id)?.nextDue, now: now)
     }
 
     func startNewPen(_ id: UUID) {
