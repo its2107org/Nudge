@@ -197,6 +197,8 @@ struct EditReminderView: View {
             // Not edited on this screen, and may have changed while it was open (a dose marked done).
             reminder.lastSite = saved.lastSite
             reminder.alarmIDs = saved.alarmIDs
+            reminder.snoozedUntil = saved.snoozedUntil
+            reminder.snoozedFor = saved.snoozedFor
             if reminder.dosesLeft == opened?.dosesLeft { reminder.dosesLeft = saved.dosesLeft }
             if reminder.dosesLeft > reminder.dosesPerPen { reminder.dosesLeft = reminder.dosesPerPen }
         }

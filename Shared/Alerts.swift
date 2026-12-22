@@ -79,8 +79,8 @@ enum AlertScheduler {
         generation = String(UUID().uuidString.prefix(8))
         await clearDeliveredBanners()
 
-        // iOS keeps at most 64 pending notifications. Share the budget by time: the soonest alerts across
-        // all reminders win, so one due in five minutes is never starved by one due next month.
+        // iOS keeps at most 64 pending notifications. They're shared equally between the
+        // reminders, and each one's are spaced to last about five days.
         let activeReminders = reminders.filter { !$0.isPaused }
         let budget = notificationBudget(for: activeReminders)
 

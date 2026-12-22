@@ -382,6 +382,10 @@ final class ReminderStore: ObservableObject {
     private func persist(reloadWidgets: Bool) -> Bool {
         // Never save over data that couldn't be read (that would wipe it).
         guard !unreadable else { return false }
+        // The first reminder ever saved notes where you are, so the first trip after it is noticed.
+        if data.timeZone == nil, UserDefaults.standard.string(forKey: "NudgeLastTimeZone") == nil {
+            data.timeZone = TimeZone.current.identifier
+        }
         guard SharedStorage.save(data) else {
             data = lastSaved
             reload()

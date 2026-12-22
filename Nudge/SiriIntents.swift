@@ -43,7 +43,8 @@ struct MarkNextDoneIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = ReminderStore.shared
-        store.reload()
+        // (Reads the reminders afresh, and puts their times right after travelling.)
+        store.realignToTimeZone()
         if store.unreadable {
             return .result(dialog: "Nudge can't read your reminders until you unlock your iPhone. Nothing was ticked off.")
         }
@@ -104,7 +105,8 @@ struct NextReminderIntent: AppIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = ReminderStore.shared
-        store.reload()
+        // (Reads the reminders afresh, and puts their times right after travelling.)
+        store.realignToTimeZone()
         if store.unreadable {
             return .result(dialog: "Nudge can't read your reminders until you unlock your iPhone.")
         }
