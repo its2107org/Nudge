@@ -67,58 +67,39 @@ check("Mon and Thu 9am across March", days.nextOccurrence(after: date(2027, 3, 1
 
 // Changing a set-days reminder never brings back a day already done, or a dose soon after the last one, and
 // never hides one still to take.
-func next(due: Date, done: Date, leftDue: Date? = nil, nextDue: Date, now: Date, days: [Int] = [1, 2, 3, 4, 5, 6, 7], hour: Int) -> Date? {
+func next(due: Date, done: Date, from old: (days: [Int], hour: Int), now: Date, days: [Int] = everyDay, hour: Int) -> Date? {
+    // As Done and the edit screen do it.
+    var before = ordinary
+    before.schedule = .weekdays(days: old.days, hour: old.hour, minute: 0)
+    before.nextDue = due
     var entry = LogEntry(reminderID: ordinary.id, title: "", dueDate: due, doneDate: done)
-    entry.resultingNextDue = leftDue
-    let log = [entry]
+    entry.usedUpDay = before.usedUpDay(due: due, doneAt: done)
     var changed = ordinary
     changed.schedule = .weekdays(days: days, hour: hour, minute: 0)
-    // As the edit screen does it.
-    return changed.nextScheduledTime(after: max(now, log.firstFreeTime(nextDue: nextDue, now: now).addingTimeInterval(-1)))
+    return changed.nextScheduledTime(after: max(now, [entry].firstFreeTime(now: now).addingTimeInterval(-1)))
 }
+let everyDay = [1, 2, 3, 4, 5, 6, 7], monWedFri = [2, 4, 6]
 // January 2027: Monday 11, Tuesday 12, Wednesday 13.
-let mon8 = date(2027, 1, 11, 8), tue805 = date(2027, 1, 12, 8, 5), tue810 = date(2027, 1, 12, 8, 10)
-check("taken a day late, moved to 9am: tomorrow",
-      next(due: mon8, done: tue805, nextDue: date(2027, 1, 13, 8), now: tue810, hour: 9) == date(2027, 1, 13, 9))
-check("then moved again to 7pm: still tomorrow",
-      next(due: mon8, done: tue805, nextDue: date(2027, 1, 13, 9), now: tue810, hour: 19) == date(2027, 1, 13, 19))
-check("today's taken: tomorrow",
-      next(due: date(2027, 1, 12, 8), done: tue805, nextDue: date(2027, 1, 13, 8), now: tue810, hour: 9) == date(2027, 1, 13, 9))
-check("tomorrow's taken early: the day after",
-      next(due: date(2027, 1, 13, 8), done: tue805, nextDue: date(2027, 1, 14, 8), now: tue810, hour: 9) == date(2027, 1, 14, 9))
+let tue805 = date(2027, 1, 12, 8, 5), tue810 = date(2027, 1, 12, 8, 10), tue10 = date(2027, 1, 12, 10)
+func jan(_ day: Int, _ hour: Int) -> Date { date(2027, 1, day, hour) }
+check("a day late, moved to 9am: tomorrow", next(due: jan(11, 8), done: tue805, from: (everyDay, 8), now: tue810, hour: 9) == jan(13, 9))
+check("a day late, moved to 7pm: tomorrow", next(due: jan(11, 8), done: tue805, from: (everyDay, 8), now: tue810, hour: 19) == jan(13, 19))
+check("today's taken: tomorrow", next(due: jan(12, 8), done: tue805, from: (everyDay, 8), now: tue810, hour: 9) == jan(13, 9))
+check("tomorrow's taken early: the day after", next(due: jan(13, 8), done: tue805, from: (everyDay, 8), now: tue810, hour: 9) == jan(14, 9))
 check("yesterday's taken on time: today",
-      next(due: mon8, done: date(2027, 1, 11, 8, 5), nextDue: date(2027, 1, 13, 8), now: tue810, hour: 9) == date(2027, 1, 12, 9))
-let mon23 = date(2027, 1, 11, 23), halfPast = date(2027, 1, 12, 0, 30), tue10 = date(2027, 1, 12, 10)
-check("just after midnight, moved to 9pm: tonight",
-      next(due: mon23, done: halfPast, nextDue: date(2027, 1, 12, 23), now: tue10, hour: 21) == date(2027, 1, 12, 21))
-check("the same after a mistaken change: still tonight",
-      next(due: mon23, done: halfPast, nextDue: date(2027, 1, 13, 9), now: tue10, hour: 21) == date(2027, 1, 12, 21))
-check("just after midnight, today's day added: tonight",
-      next(due: mon23, done: halfPast, nextDue: date(2027, 1, 13, 23), now: tue10, days: [3, 5, 7], hour: 23) == date(2027, 1, 12, 23))
+      next(due: jan(11, 8), done: date(2027, 1, 11, 8, 5), from: (everyDay, 8), now: tue810, hour: 9) == jan(12, 9))
+let halfPast = date(2027, 1, 12, 0, 30)
+check("just after midnight, moved to 9pm: tonight", next(due: jan(11, 23), done: halfPast, from: (everyDay, 23), now: tue10, hour: 21) == jan(12, 21))
+check("just after midnight, today added: tonight",
+      next(due: jan(11, 23), done: halfPast, from: (monWedFri, 23), now: tue10, days: [3, 5, 7], hour: 23) == jan(12, 23))
+check("1am, Mon Wed Fri made every day at 9pm: tonight",
+      next(due: jan(11, 9), done: jan(12, 1), from: (monWedFri, 9), now: tue10, hour: 21) == jan(12, 21))
 check("last night's taken at 7:50am, moved to 9am: tomorrow",
-      next(due: date(2027, 1, 11, 20), done: date(2027, 1, 12, 7, 50), nextDue: date(2027, 1, 12, 20), now: tue810, hour: 9)
-        == date(2027, 1, 13, 9))
-
-check("last night's 8pm taken at 8:05am, moved to 10am and back: tonight",
-      next(due: date(2027, 1, 11, 20), done: tue805, leftDue: date(2027, 1, 12, 20), nextDue: date(2027, 1, 13, 10),
-           now: tue810, hour: 20) == date(2027, 1, 12, 20))
-check("a day late, moved twice: still tomorrow",
-      next(due: mon8, done: tue805, leftDue: date(2027, 1, 13, 8), nextDue: date(2027, 1, 13, 9), now: tue810, hour: 19)
-        == date(2027, 1, 13, 19))
-
-// Done after its time was changed while it was due.
-var daily = ordinary
-daily.schedule = .weekdays(days: [1, 2, 3, 4, 5, 6, 7], hour: 15, minute: 0)
-daily.nextDue = date(2027, 1, 12, 8)
-check("due at 8am, moved to 3pm, then done: tomorrow at 3pm",
-      daily.nextOccurrence(afterDoneAt: tue810, due: daily.nextDue) == date(2027, 1, 13, 15))
-daily.schedule = .weekdays(days: [1, 2, 3, 4, 5, 6, 7], hour: 23, minute: 0)
-daily.nextDue = mon23
-check("just after midnight: tonight",
-      daily.nextOccurrence(afterDoneAt: halfPast, due: mon23) == date(2027, 1, 12, 23))
-daily.nextDue = date(2027, 1, 12, 23)
-check("done early: the day after",
-      daily.nextOccurrence(afterDoneAt: tue810, due: daily.nextDue) == date(2027, 1, 13, 23))
+      next(due: jan(11, 20), done: date(2027, 1, 12, 7, 50), from: (everyDay, 20), now: tue810, hour: 9) == jan(13, 9))
+check("last night's taken at 8:05am, moved to 6pm: tonight",
+      next(due: jan(11, 20), done: tue805, from: (everyDay, 20), now: tue810, hour: 18) == jan(12, 18))
+check("a day late on Mon Wed Fri, Tuesday 9am added: tomorrow",
+      next(due: jan(11, 8), done: tue805, from: (monWedFri, 8), now: tue810, hour: 9) == jan(13, 9))
 
 print(failures == 0 ? "All reminder-time checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)

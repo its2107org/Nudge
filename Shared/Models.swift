@@ -179,14 +179,22 @@ struct Reminder: Codable, Identifiable, Hashable {
         return probe.nextOccurrence(after: date)
     }
 
-    /// When it's due next, once the dose that was due at `due` is done. On set days, a dose due today whose time was
-    /// since changed to later today (or that was due in another time zone) doesn't come round again within half a day.
-    func nextOccurrence(afterDoneAt now: Date, due: Date) -> Date {
-        let next = nextOccurrence(after: now)
-        let calendar = Calendar.current
-        guard case .weekdays = schedule, calendar.isDate(next, inSameDayAs: due), next.timeIntervalSince(now) < 12 * 3600,
-              let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: next)) else { return next }
-        return nextOccurrence(after: tomorrow.addingTimeInterval(-1))
+    /// On set days: today's date (as `dayName`), if today's time had also come round when a dose due earlier was
+    /// done, so that one dose covers today too. Kept with the dose as a plain date, so later changes to the
+    /// reminder, or travelling, don't alter it.
+    func usedUpDay(due: Date, doneAt now: Date) -> String? {
+        guard case .weekdays = schedule else { return nil }
+        let today = Calendar.current.startOfDay(for: now)
+        guard let slot = nextScheduledTime(after: max(due, today.addingTimeInterval(-1))), slot <= now else { return nil }
+        return Self.dayName(now)
+    }
+
+    /// A day as "2027-01-12", where you are now.
+    static func dayName(_ date: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
     /// The latest scheduled time at or before `date` (for "every N hours": counted from `nextDue`).
@@ -263,13 +271,15 @@ struct LogEntry: Codable, Identifiable, Hashable {
     var resultingNextDue: Date?
     var resultingDosesLeft: Int?
     var resultingLastSite: String?
+    /// On set days: the day this dose covered as well as its own (see `Reminder.usedUpDay`).
+    var usedUpDay: String?
 }
 
 extension Array where Element == LogEntry {
     /// For one reminder's log, on set days: the earliest a changed reminder may come round, so a new time or new
     /// days never bring back a day already done, or a dose soon after the last one. The distant past if nothing
-    /// is in the way. `nextDue` is when the reminder is due as it stands.
-    func firstFreeTime(nextDue: Date?, now: Date) -> Date {
+    /// is in the way.
+    func firstFreeTime(now: Date) -> Date {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? .distantPast
@@ -279,13 +289,8 @@ extension Array where Element == LogEntry {
         if let lastDay = map({ calendar.startOfDay(for: $0.dueDate) }).max(), lastDay >= today {
             return Swift.max(spaced, calendar.date(byAdding: .day, value: 1, to: lastDay) ?? .distantPast)
         }
-        // An earlier dose taken today, half a day or more late, that left nothing more due today: today is done
-        // too. (One taken a little late, just after midnight, doesn't use up today.) What it left due is kept with
-        // the dose, so later changes to the reminder don't alter the answer.
-        if contains(where: {
-            calendar.startOfDay(for: $0.doneDate) == today && $0.doneDate.timeIntervalSince($0.dueDate) >= 12 * 3600
-                && (($0.resultingNextDue ?? nextDue).map { $0 >= tomorrow } ?? false)
-        }) {
+        // An earlier dose taken late, after today's time had come round too: today is done as well.
+        if contains(where: { $0.usedUpDay == Reminder.dayName(now) }) {
             return Swift.max(spaced, tomorrow)
         }
         return spaced > now ? spaced : .distantPast

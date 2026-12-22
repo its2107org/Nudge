@@ -214,7 +214,7 @@ final class ReminderStore: ObservableObject {
         if restartFromNow, case .every(let hours) = reminder.schedule {
             reminder.nextDue = now.addingTimeInterval(hours * 3600)
         } else {
-            reminder.nextDue = reminder.nextOccurrence(afterDoneAt: now, due: dueDate)
+            reminder.nextDue = reminder.nextOccurrence(after: now)
         }
         reminder.snoozedUntil = nil
         reminder.snoozedFor = nil
@@ -232,7 +232,8 @@ final class ReminderStore: ObservableObject {
             previousDosesLeft: before.trackSupply ? before.dosesLeft : nil,
             resultingNextDue: reminder.nextDue,
             resultingDosesLeft: reminder.trackSupply ? reminder.dosesLeft : nil,
-            resultingLastSite: reminder.lastSite
+            resultingLastSite: reminder.lastSite,
+            usedUpDay: before.usedUpDay(due: dueDate, doneAt: now)
         ))
         if data.log.count > 1000 {
             data.log.sort { $0.doneDate < $1.doneDate }
@@ -342,7 +343,7 @@ final class ReminderStore: ObservableObject {
     /// For set days (one dose a day): the earliest a changed reminder may come round, so changing the days or time
     /// never brings back a day already done.
     func firstFreeTime(for id: UUID, now: Date = Date()) -> Date {
-        data.log.filter { $0.reminderID == id }.firstFreeTime(nextDue: reminder(id)?.nextDue, now: now)
+        data.log.filter { $0.reminderID == id }.firstFreeTime(now: now)
     }
 
     func startNewPen(_ id: UUID) {
