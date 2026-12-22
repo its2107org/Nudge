@@ -179,6 +179,16 @@ struct Reminder: Codable, Identifiable, Hashable {
         return probe.nextOccurrence(after: date)
     }
 
+    /// When it's due next, once the dose that was due at `due` is done. On set days, a dose due today whose time was
+    /// since changed to later today (or that was due in another time zone) doesn't come round again within half a day.
+    func nextOccurrence(afterDoneAt now: Date, due: Date) -> Date {
+        let next = nextOccurrence(after: now)
+        let calendar = Calendar.current
+        guard case .weekdays = schedule, calendar.isDate(next, inSameDayAs: due), next.timeIntervalSince(now) < 12 * 3600,
+              let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: next)) else { return next }
+        return nextOccurrence(after: tomorrow.addingTimeInterval(-1))
+    }
+
     /// The latest scheduled time at or before `date` (for "every N hours": counted from `nextDue`).
     func previousScheduledTime(atOrBefore date: Date) -> Date? {
         switch schedule {
@@ -269,10 +279,12 @@ extension Array where Element == LogEntry {
         if let lastDay = map({ calendar.startOfDay(for: $0.dueDate) }).max(), lastDay >= today {
             return Swift.max(spaced, calendar.date(byAdding: .day, value: 1, to: lastDay) ?? .distantPast)
         }
-        // An earlier dose taken today, half a day or more late, with nothing more due today: today is done too.
-        // (One taken a little late, just after midnight, doesn't use up today.)
-        if let nextDue, nextDue >= tomorrow, contains(where: {
+        // An earlier dose taken today, half a day or more late, that left nothing more due today: today is done
+        // too. (One taken a little late, just after midnight, doesn't use up today.) What it left due is kept with
+        // the dose, so later changes to the reminder don't alter the answer.
+        if contains(where: {
             calendar.startOfDay(for: $0.doneDate) == today && $0.doneDate.timeIntervalSince($0.dueDate) >= 12 * 3600
+                && (($0.resultingNextDue ?? nextDue).map { $0 >= tomorrow } ?? false)
         }) {
             return Swift.max(spaced, tomorrow)
         }

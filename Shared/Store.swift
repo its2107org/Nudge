@@ -214,7 +214,7 @@ final class ReminderStore: ObservableObject {
         if restartFromNow, case .every(let hours) = reminder.schedule {
             reminder.nextDue = now.addingTimeInterval(hours * 3600)
         } else {
-            reminder.nextDue = reminder.nextOccurrence(after: now)
+            reminder.nextDue = reminder.nextOccurrence(afterDoneAt: now, due: dueDate)
         }
         reminder.snoozedUntil = nil
         reminder.snoozedFor = nil

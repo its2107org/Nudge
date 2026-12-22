@@ -67,8 +67,10 @@ check("Mon and Thu 9am across March", days.nextOccurrence(after: date(2027, 3, 1
 
 // Changing a set-days reminder never brings back a day already done, or a dose soon after the last one, and
 // never hides one still to take.
-func next(due: Date, done: Date, nextDue: Date, now: Date, days: [Int] = [1, 2, 3, 4, 5, 6, 7], hour: Int) -> Date? {
-    let log = [LogEntry(reminderID: ordinary.id, title: "", dueDate: due, doneDate: done)]
+func next(due: Date, done: Date, leftDue: Date? = nil, nextDue: Date, now: Date, days: [Int] = [1, 2, 3, 4, 5, 6, 7], hour: Int) -> Date? {
+    var entry = LogEntry(reminderID: ordinary.id, title: "", dueDate: due, doneDate: done)
+    entry.resultingNextDue = leftDue
+    let log = [entry]
     var changed = ordinary
     changed.schedule = .weekdays(days: days, hour: hour, minute: 0)
     // As the edit screen does it.
@@ -96,6 +98,27 @@ check("just after midnight, today's day added: tonight",
 check("last night's taken at 7:50am, moved to 9am: tomorrow",
       next(due: date(2027, 1, 11, 20), done: date(2027, 1, 12, 7, 50), nextDue: date(2027, 1, 12, 20), now: tue810, hour: 9)
         == date(2027, 1, 13, 9))
+
+check("last night's 8pm taken at 8:05am, moved to 10am and back: tonight",
+      next(due: date(2027, 1, 11, 20), done: tue805, leftDue: date(2027, 1, 12, 20), nextDue: date(2027, 1, 13, 10),
+           now: tue810, hour: 20) == date(2027, 1, 12, 20))
+check("a day late, moved twice: still tomorrow",
+      next(due: mon8, done: tue805, leftDue: date(2027, 1, 13, 8), nextDue: date(2027, 1, 13, 9), now: tue810, hour: 19)
+        == date(2027, 1, 13, 19))
+
+// Done after its time was changed while it was due.
+var daily = ordinary
+daily.schedule = .weekdays(days: [1, 2, 3, 4, 5, 6, 7], hour: 15, minute: 0)
+daily.nextDue = date(2027, 1, 12, 8)
+check("due at 8am, moved to 3pm, then done: tomorrow at 3pm",
+      daily.nextOccurrence(afterDoneAt: tue810, due: daily.nextDue) == date(2027, 1, 13, 15))
+daily.schedule = .weekdays(days: [1, 2, 3, 4, 5, 6, 7], hour: 23, minute: 0)
+daily.nextDue = mon23
+check("just after midnight: tonight",
+      daily.nextOccurrence(afterDoneAt: halfPast, due: mon23) == date(2027, 1, 12, 23))
+daily.nextDue = date(2027, 1, 12, 23)
+check("done early: the day after",
+      daily.nextOccurrence(afterDoneAt: tue810, due: daily.nextDue) == date(2027, 1, 13, 23))
 
 print(failures == 0 ? "All reminder-time checks passed" : "\(failures) checks failed")
 exit(failures == 0 ? 0 : 1)
