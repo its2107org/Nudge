@@ -125,17 +125,33 @@ struct Reminder: Codable, Identifiable, Hashable {
         return nil
     }
 
+    /// The time `count` gaps after `nextDue`. Gaps of six hours or more are counted on the clock face, so 8am
+    /// stays 8am and 8pm stays 8pm when the clocks change (the one gap across the change is an hour shorter or
+    /// longer). Shorter gaps are counted exactly.
+    private func slot(_ count: Int, every hours: Double) -> Date {
+        let exact = nextDue.addingTimeInterval(Double(count) * max(hours, 0.25) * 3600)
+        guard hours >= 6, count != 0 else { return exact }
+        let zone = TimeZone.current
+        // `exact` read as a clock with no changes, then set to the same clock time in the real time zone.
+        let face = exact.addingTimeInterval(TimeInterval(zone.secondsFromGMT(for: nextDue)))
+        var plain = Calendar(identifier: .gregorian)
+        plain.timeZone = TimeZone(secondsFromGMT: 0)!
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = zone
+        let parts = plain.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: face)
+        return local.date(from: parts) ?? exact
+    }
+
     /// The first due date after `date` that keeps the regular rhythm.
     func nextOccurrence(after date: Date) -> Date {
         switch schedule {
         case .every(let hours):
+            if nextDue > date { return slot(1, every: hours) }
+            // Straight to about the right step (a date far in the past mustn't mean a long loop), then the exact one.
             let step = max(hours, 0.25) * 3600
-            if nextDue > date { return nextDue.addingTimeInterval(step) }
-            // Whole steps past `date` in one go (a date far in the past mustn't mean a long loop).
-            let steps = floor(date.timeIntervalSince(nextDue) / step) + 1
-            var next = nextDue.addingTimeInterval(steps * step)
-            if next <= date { next = next.addingTimeInterval(step) }
-            return next
+            var count = max(Int(date.timeIntervalSince(nextDue) / step) - 1, 0)
+            while slot(count, every: hours) <= date { count += 1 }
+            return slot(count, every: hours)
         case .weekdays(let days, let hour, let minute):
             let validDays = days.filter { (1...7).contains($0) }
             guard !validDays.isEmpty else { return date.addingTimeInterval(7 * 86400) }
@@ -167,9 +183,11 @@ struct Reminder: Codable, Identifiable, Hashable {
     func previousScheduledTime(atOrBefore date: Date) -> Date? {
         switch schedule {
         case .every(let hours):
-            let step = max(hours, 0.25) * 3600
             guard nextDue <= date else { return nil }
-            return nextDue.addingTimeInterval(floor(date.timeIntervalSince(nextDue) / step) * step)
+            let step = max(hours, 0.25) * 3600
+            var count = max(Int(date.timeIntervalSince(nextDue) / step) - 1, 0)
+            while slot(count + 1, every: hours) <= date { count += 1 }
+            return slot(count, every: hours)
         case .weekdays(let days, let hour, let minute):
             let calendar = Calendar.current
             for back in 0..<8 {
