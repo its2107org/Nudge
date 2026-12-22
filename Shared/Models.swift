@@ -179,12 +179,19 @@ struct Reminder: Codable, Identifiable, Hashable {
         return probe.nextOccurrence(after: date)
     }
 
-    /// The wait after back-up alert number `index` (from 0): the repeat gap for the first dozen, hourly for most of
-    /// a day, then every four hours. iOS allows about 60 waiting alerts, so this makes them last over five days.
-    func backupGap(after index: Int) -> TimeInterval {
+    /// The wait after back-up alert number `index` (from 0) of the `count` this reminder can have waiting: the
+    /// repeat gap at first, then hourly, then spread out so they last about five days. iOS allows about 60 waiting
+    /// alerts between all reminders, so the more reminders there are, the wider the later gaps.
+    func backupGap(after index: Int, of count: Int) -> TimeInterval {
         let nag = TimeInterval(max(nagMinutes, 1) * 60)
-        if index < 11 { return nag }
-        return max(nag, index < 31 ? 3600 : 4 * 3600)
+        let hourly = max(nag, 3600)
+        let close = min(11, count / 3)
+        let middle = min(20, count / 4)
+        if index < close { return nag }
+        if index < close + middle { return hourly }
+        let spent = Double(close) * nag + Double(middle) * hourly
+        let left = Double(max(count - 1 - close - middle, 1))
+        return max(nag, 4 * 3600, (5 * 86400 - spent) / left)
     }
 
     /// On set days: today's date (as `dayName`), if today's time had also come round when a dose due earlier was

@@ -110,6 +110,9 @@ final class ReminderStore: ObservableObject {
     /// and alerts are left as they are until it can be read.
     @Published private(set) var unreadable = false
 
+    /// What was last read or saved, to go back to when a change can't be saved.
+    private var lastSaved = NudgeData()
+
     private init() {
         data = NudgeData()
         reload()
@@ -126,8 +129,8 @@ final class ReminderStore: ObservableObject {
 
     func reload() {
         switch SharedStorage.loadChecked() {
-        case .found(let loaded): data = loaded; unreadable = false
-        case .empty: data = NudgeData(); unreadable = false
+        case .found(let loaded): data = loaded; lastSaved = loaded; unreadable = false
+        case .empty: data = NudgeData(); lastSaved = data; unreadable = false
         case .unreadable: unreadable = true   // keep what's in memory
         }
     }
@@ -380,9 +383,11 @@ final class ReminderStore: ObservableObject {
         // Never save over data that couldn't be read (that would wipe it).
         guard !unreadable else { return false }
         guard SharedStorage.save(data) else {
+            data = lastSaved
             reload()
             return false
         }
+        lastSaved = data
         if reloadWidgets {
             WidgetCenter.shared.reloadTimelines(ofKind: "NextReminder")
         }

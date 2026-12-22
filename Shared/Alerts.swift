@@ -133,42 +133,27 @@ enum AlertScheduler {
 
     /// The back-up notification times for a reminder: close together at first, then further apart
     /// (see `Reminder.backupGap`), so a dose that's missed for days still gets reminders.
-    static func backupDates(for reminder: Reminder, alarmScheduled: Bool, now: Date = Date()) -> [Date] {
+    static func backupDates(for reminder: Reminder, alarmScheduled: Bool, count: Int, now: Date = Date()) -> [Date] {
         let nag = TimeInterval(max(reminder.nagMinutes, 1) * 60)
         let first = firstAlert(for: reminder, now: now)
         var date = alarmScheduled ? first.addingTimeInterval(nag) : first
         var dates: [Date] = []
-        for index in 0..<maxPendingNotifications {
+        for index in 0..<count {
             dates.append(date)
-            date = date.addingTimeInterval(reminder.backupGap(after: index))
+            date = date.addingTimeInterval(reminder.backupGap(after: index, of: count))
         }
         return dates
     }
 
-    /// How many back-up notifications each reminder gets, within iOS's overall limit: each gets a fair share
-    /// first (soonest reminders first, so every one has at least its first alert), then the rest of the slots
-    /// go to the soonest remaining alerts.
+    /// How many back-up notifications each reminder gets, within iOS's overall limit: an equal share each, with
+    /// any left over going to the soonest. (With more reminders than slots, the soonest get one each.)
     static func notificationBudget(for reminders: [Reminder], now: Date = Date()) -> [UUID: Int] {
-        let alarms = AlarmManager.shared.authorizationState == .authorized
-        var lists: [UUID: [Date]] = [:]
-        for reminder in reminders {
-            lists[reminder.id] = backupDates(for: reminder, alarmScheduled: reminder.useAlarm && alarms, now: now)
-        }
+        guard !reminders.isEmpty else { return [:] }
+        let soonest = reminders.sorted { firstAlert(for: $0, now: now) < firstAlert(for: $1, now: now) }
+        let share = maxPendingNotifications / soonest.count
+        let left = maxPendingNotifications % soonest.count
         var budget: [UUID: Int] = [:]
-        guard !lists.isEmpty else { return budget }
-        let bySoonest = lists.compactMap { id, dates in dates.first.map { (id, $0) } }.sorted { $0.1 < $1.1 }.map(\.0)
-        let fair = max(maxPendingNotifications / lists.count, 1)
-        var used = 0
-        for id in bySoonest where used < maxPendingNotifications {
-            let share = min(fair, lists[id]?.count ?? 0, maxPendingNotifications - used)
-            budget[id] = share
-            used += share
-        }
-        let left = maxPendingNotifications - used
-        if left > 0 {
-            let rest = lists.flatMap { id, dates in dates.dropFirst(budget[id] ?? dates.count).map { (id, $0) } }
-            for (id, _) in rest.sorted(by: { $0.1 < $1.1 }).prefix(left) { budget[id, default: 0] += 1 }
-        }
+        for (index, reminder) in soonest.enumerated() { budget[reminder.id] = share + (index < left ? 1 : 0) }
         return budget
     }
 
@@ -193,7 +178,7 @@ enum AlertScheduler {
 
         // Back-up notifications. With an alarm, they start one gap after it.
         let center = UNUserNotificationCenter.current()
-        let dates = backupDates(for: reminder, alarmScheduled: alarmScheduled).prefix(notificationCount)
+        let dates = backupDates(for: reminder, alarmScheduled: alarmScheduled, count: notificationCount)
         for (index, fireDate) in dates.enumerated() {
             let dueAtFire = activeReminders.filter { $0.nextDue <= fireDate }.count
             let content = UNMutableNotificationContent()

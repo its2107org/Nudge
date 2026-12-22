@@ -172,6 +172,9 @@ struct EditReminderView: View {
     }
 
     private func save() {
+        // Worked out on a copy: if it can't be saved, the screen stays as you left it, so trying again
+        // doesn't take a time worked out here for one you chose.
+        var reminder = self.reminder
         reminder.title = reminder.title.trimmingCharacters(in: .whitespaces)
         var seen = Set<String>()
         let sites = sitesText.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }

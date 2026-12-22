@@ -8,9 +8,10 @@ struct HistoryView: View {
     private func undo(_ entry: LogEntry) {
         if store.undo(entry.id) {
             Task { await AlertScheduler.rescheduleAll() }
-        } else {
+        } else if store.unreadable || store.canUndo(entry) {
             notSaved = true
         }
+        // Otherwise a newer Done or change came in meanwhile, so there's nothing to undo any more.
     }
 
     private var shareText: String {
